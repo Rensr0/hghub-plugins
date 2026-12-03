@@ -1,6 +1,6 @@
 {
   "name": "HGhub 片源插件集",
-  "description": "好好看 + 多多追剧",
+  "description": "好好看 + 多多追剧 + 101Movies",
   "plugins": [
     {
       "id": "hhkan",
@@ -15,6 +15,13 @@
       "version": "1.1.0",
       "description": "多多追剧影视源（duoduozhuiju.com）",
       "url": "plugins/duoduo/duoduo.js"
+    },
+    {
+      "id": "101movies",
+      "name": "101Movies",
+      "version": "1.1.0",
+      "description": "101Movies 影视源（101movies.pages.dev）",
+      "url": "plugins/101movies/101movies.js"
     }
   ]
 }
