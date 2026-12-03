@@ -1,0 +1,13 @@
+{
+  "name": "多多追剧插件",
+  "description": "多多追剧（duoduozhuiju.com）",
+  "plugins": [
+    {
+      "id": "duoduo",
+      "name": "多多追剧",
+      "version": "1.0.1",
+      "description": "多多追剧影视源（duoduozhuiju.com）",
+      "url": "duoduo.js"
+    }
+  ]
+}
