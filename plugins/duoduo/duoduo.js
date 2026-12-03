@@ -1,7 +1,7 @@
 export const meta = {
   id: 'duoduo',
   name: '多多追剧',
-  version: '1.0.1',
+  version: '1.1.0',
   protocol: 1,
   description: '多多追剧影视源（duoduozhuiju.com）',
   homepage: 'https://duoduozhuiju.com/',
@@ -434,6 +434,43 @@ export default function create(hg) {
     return detail;
   }
 
+  // 站外聚合源：播放页会把其他站的同名资源并进线路列表（search_aggregate）
+  async function fetchAggregate(mediaId, ctx) {
+    try {
+      const data = await apiGet('/api.php/web/internal/search_aggregate', { vod_id: mediaId }, ctx);
+      return Array.isArray(data) ? data : [];
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return [];
+    }
+  }
+
+  function externalPlaylists(agg, usedIds) {
+    const out = [];
+    for (const it of agg) {
+      const from = String((it && it.vod_play_from) || '').trim();
+      if (!from) continue;
+      const pairs = playPairs(it.vod_play_url);
+      if (pairs.length === 0) continue;
+      let pid = 'ext:' + from;
+      let n = 2;
+      while (usedIds[pid]) pid = 'ext:' + from + '-' + n++;
+      usedIds[pid] = true;
+      const label = String(it.site_name || from).trim() || from;
+      const episodes = pairs.map((ep, idx) => {
+        const episode = { id: 'e' + (idx + 1), index: idx + 1 };
+        if (ep.name) {
+          episode.label = ep.name;
+          const num = ep.name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话期]/);
+          if (num) episode.episodeNumber = Number(num[1]);
+        }
+        return episode;
+      });
+      out.push({ id: pid, label: label, episodes: episodes });
+    }
+    return out;
+  }
+
   // ---------- 能力 ----------
   async function getDetail(params, ctx) {
     const id = String((params && params.id) || '');
@@ -443,7 +480,12 @@ export default function create(hg) {
     if (body && typeof body === 'object' && body.code !== undefined && body.code !== 200) {
       throw fail('UPSTREAM_ERROR', body.msg || '来源返回错误');
     }
-    return parseDetailPayload(data, body && body.vodplayer);
+    const detail = parseDetailPayload(data, body && body.vodplayer);
+    const usedIds = {};
+    for (const p of detail.playlists) usedIds[p.id] = true;
+    const agg = await fetchAggregate(id, ctx);
+    for (const p of externalPlaylists(agg, usedIds)) detail.playlists.push(p);
+    return detail;
   }
 
   async function resolvePlayback(params, ctx) {
@@ -454,18 +496,43 @@ export default function create(hg) {
       throw fail('INVALID_ARGUMENT', '无效的播放参数');
     }
     const idx = Number(episodeId.slice(1));
+    let target = null;
+    let fromKey = '';
+
+    if (playlistId.indexOf('ext:') === 0) {
+      // 站外聚合源：decode_status 0 是直链，1/2 走解码
+      const agg = await fetchAggregate(mediaId, ctx);
+      for (const it of agg) {
+        const from = String((it && it.vod_play_from) || '').trim();
+        if (!from) continue;
+        const pid = 'ext:' + from;
+        if (playlistId !== pid && playlistId.indexOf(pid + '-') !== 0) continue;
+        const pairs = playPairs(it.vod_play_url);
+        if (idx >= 1 && idx <= pairs.length) {
+          target = pairs[idx - 1];
+          fromKey = from;
+          const st = Number(it.decode_status);
+          if (!(st === 1 || st === 2)) {
+            return finishStream(target.url);
+          }
+          break;
+        }
+      }
+      if (!target) throw fail('NOT_FOUND', '分集不存在');
+      return finishStream(await decodeUrl(target.url, fromKey, ctx));
+    }
+
     const data = await apiGet('/api.php/web/vod/get_detail', { vod_id: mediaId }, ctx);
     const row = Array.isArray(data) ? data[0] : data;
     if (!row) throw fail('NOT_FOUND', '内容不存在');
     const froms = String(row.vod_play_from || '').split('$$$');
     const urls = String(row.vod_play_url || '').split('$$$');
-    let fromKey = playlistId;
-    let pairs = null;
     const k0 = froms.indexOf(playlistId);
+    let pairs = null;
     if (k0 >= 0) {
       pairs = playPairs(urls[k0]);
+      fromKey = playlistId;
     } else {
-      // 未给播放列表时按分集序号在各列表里找
       for (let i = 0; i < froms.length; i++) {
         const ps = playPairs(urls[i]);
         if (idx >= 1 && idx <= ps.length) {
@@ -476,15 +543,18 @@ export default function create(hg) {
       }
     }
     if (!pairs || idx < 1 || idx > pairs.length) throw fail('NOT_FOUND', '分集不存在');
-    const target = pairs[idx - 1];
-    const decoded = await decodeUrl(target.url, fromKey, ctx);
+    target = pairs[idx - 1];
+    return finishStream(await decodeUrl(target.url, fromKey, ctx));
+  }
+
+  function finishStream(url) {
     let format = 'hls';
-    if (/\.mp4(\?|$)/i.test(decoded)) format = 'progressive';
-    else if (/\.m3u8(\?|$)/i.test(decoded)) format = 'hls';
+    if (/\.(mp4|flv|mkv|avi)(\?|$)/i.test(url) || /\/flv\//i.test(url)) format = 'progressive';
+    else if (/\.m3u8(\?|$)/i.test(url) || /m3u8/i.test(url)) format = 'hls';
     return {
       streams: [
         {
-          url: decoded,
+          url: url,
           kind: 'media',
           format: format,
           headers: { Referer: syncCurrentOrigin() ? syncCurrentOrigin() + '/' : RELEASE + '/' },
