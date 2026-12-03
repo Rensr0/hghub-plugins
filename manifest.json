@@ -1,0 +1,20 @@
+{
+  "name": "HGhub 片源插件集",
+  "description": "好好看 + 多多追剧",
+  "plugins": [
+    {
+      "id": "hhkan",
+      "name": "好好看",
+      "version": "1.1.0",
+      "description": "好好看影视源（hhkan0.com）",
+      "url": "plugins/hhkan/hhkan.js"
+    },
+    {
+      "id": "duoduo",
+      "name": "多多追剧",
+      "version": "1.1.0",
+      "description": "多多追剧影视源（duoduozhuiju.com）",
+      "url": "plugins/duoduo/duoduo.js"
+    }
+  ]
+}

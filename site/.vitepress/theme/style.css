@@ -1,0 +1,26 @@
+:root {
+  --vp-c-brand-1: #2f6bff;
+  --vp-c-brand-2: #2559d9;
+  --vp-c-brand-3: #1e4bbd;
+  --vp-c-brand-soft: rgba(47, 107, 255, 0.14);
+}
+
+.dark {
+  --vp-c-brand-1: #6c9bff;
+  --vp-c-brand-2: #4d80ff;
+  --vp-c-brand-3: #2f6bff;
+  --vp-c-brand-soft: rgba(108, 155, 255, 0.16);
+}
+
+/* 首页 hero：CJK 全角字需要更宽的排版盒，否则断行难看 */
+.VPHero .main .name,
+.VPHero .main .text {
+  max-width: 720px;
+  letter-spacing: -0.02em;
+}
+
+/* 特性卡图标用彩色底 */
+.VPFeature .icon {
+  background: var(--vp-c-brand-soft);
+  border: 1px solid var(--vp-c-brand-soft);
+}
