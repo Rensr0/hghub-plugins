@@ -1,7 +1,7 @@
 export const meta = {
   id: 'hhkan',
   name: '好好看',
-  version: '1.0.0',
+  version: '1.1.0',
   protocol: 1,
   description: '好好看影视源（hhkan0.com）',
   homepage: 'https://www.hhkan0.com/',
@@ -11,15 +11,42 @@ export const meta = {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   },
   timeouts: { read: 25, playback: 45 },
-  linkDomains: ['hhkan0.com', 'www.hhkan0.com'],
+  linkDomains: [
+    'hhkan0.com', 'www.hhkan0.com',
+    'hhkan1.com', 'www.hhkan1.com',
+    'hhkan2.com', 'www.hhkan2.com',
+    'hhkan3.com', 'www.hhkan3.com',
+    'hhkan4.com', 'www.hhkan4.com',
+    'hhkan5.com', 'www.hhkan5.com',
+    'hhkan6.com', 'www.hhkan6.com',
+    'hhkan7.com', 'www.hhkan7.com',
+    'hhkan8.com', 'www.hhkan8.com',
+    'hhkan9.com', 'www.hhkan9.com',
+  ],
 };
 
 export default function create(hg) {
-  const SITE = 'https://www.hhkan0.com';
   const RESOURCE_BASE = 'https://vres.jzxjlj.com';
   const UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
   const NUM_ID = /^\d+$/;
+
+  // 引导地址：探测与无线路时的兜底。主站镜像为 hhkan0-9.com 的 www 域。
+  const BOOTSTRAP = [
+    'https://www.hhkan0.com',
+    'https://www.hhkan1.com',
+    'https://www.hhkan2.com',
+    'https://www.hhkan3.com',
+    'https://www.hhkan4.com',
+    'https://www.hhkan5.com',
+    'https://www.hhkan6.com',
+    'https://www.hhkan7.com',
+    'https://www.hhkan8.com',
+    'https://www.hhkan9.com',
+  ];
+  const ENDPOINT_CACHE_KEY = 'endpoints';
+  const ENDPOINT_TTL_SEC = 600;
+  const PROBE_TIMEOUT_MS = 3000;
 
   const CHANNELS = [
     { id: '1', label: '电影', type: 'movie' },
@@ -59,12 +86,15 @@ export default function create(hg) {
 
   // cdndefend 质询：求 i 使 SHA1(secret+i) 的第 n1、n1+1 字节为 0xB0、0x0B，
   // cookie 值为 secret+i。n1 取 secret 首字符的十六进制值。
-  function solvePow(secret) {
+  // 摘要要算几万次，分片 await，避免超出运行时同步时间片被当成死循环中断。
+  async function solvePow(secret) {
     const n1 = parseInt(secret.charAt(0), 16);
     if (!(n1 >= 0 && n1 <= 15)) return null;
-    for (let i = 0; i < 5000000; i++) {
+    const max = 2000000;
+    for (let i = 0; i < max; i++) {
       const d = hg.crypto.digest('sha1', secret + String(i));
       if (d[n1] === 0xb0 && d[n1 + 1] === 0x0b) return secret + String(i);
+      if ((i & 1023) === 1023) await null;
     }
     return null;
   }
@@ -75,18 +105,45 @@ export default function create(hg) {
     return m ? m[1] : null;
   }
 
-  async function rawFetch(pathOrUrl, ctx) {
-    const url = pathOrUrl.startsWith('http') ? pathOrUrl : SITE + pathOrUrl;
-    return hg.http.fetch({
-      url,
+  function syncCurrentOrigin() {
+    const cur = hg.endpoint && hg.endpoint.current;
+    if (cur && typeof cur.url === 'string' && /^https:\/\//.test(cur.url)) {
+      return cur.url.replace(/\/+$/, '');
+    }
+    return null;
+  }
+
+  async function resolveOrigin() {
+    const cur = syncCurrentOrigin();
+    if (cur) return cur;
+    const cached = await hg.storage.get(ENDPOINT_CACHE_KEY);
+    if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+      const first = cached.items[0];
+      if (first && typeof first.url === 'string' && /^https:\/\//.test(first.url)) {
+        return first.url.replace(/\/+$/, '');
+      }
+    }
+    return BOOTSTRAP[0];
+  }
+
+  async function rawFetch(pathOrUrl, ctx, opts) {
+    opts = opts || {};
+    let url = pathOrUrl;
+    if (!/^https?:\/\//i.test(url)) {
+      url = (await resolveOrigin()) + (url.charAt(0) === '/' ? url : '/' + url);
+    }
+    const req = {
+      url: url,
       method: 'GET',
       headers: { 'User-Agent': UA },
       responseType: 'text',
-      timeoutMs: 20000,
-      maxBytes: 3 * 1024 * 1024,
-      retry: 1,
-      signal: ctx && ctx.signal,
-    });
+      timeoutMs: opts.timeoutMs || 20000,
+      maxBytes: opts.maxBytes || 3 * 1024 * 1024,
+      retry: opts.retry !== undefined ? opts.retry : 1,
+    };
+    if (opts.credentials) req.credentials = opts.credentials;
+    if (ctx && ctx.signal) req.signal = ctx.signal;
+    return hg.http.fetch(req);
   }
 
   async function fetchHtml(pathOrUrl, ctx) {
@@ -94,10 +151,11 @@ export default function create(hg) {
     for (let attempt = 0; attempt < 2 && isChallenge(res); attempt++) {
       const secret = extractSecret(res.data);
       if (!secret) throw fail('UPSTREAM_CHANGED', '站点验证结构已变化');
-      const value = solvePow(secret);
+      const value = await solvePow(secret);
       if (!value) throw fail('UPSTREAM_CHANGED', '站点验证未通过');
+      const cookieUrl = res.url || ((await resolveOrigin()) + '/');
       await hg.cookies.set({
-        url: SITE + '/',
+        url: cookieUrl,
         cookie: { name: 'cdndefend_js_cookie', value: value, path: '/' },
       });
       res = await rawFetch(pathOrUrl, ctx);
@@ -227,15 +285,17 @@ export default function create(hg) {
   }
 
   async function getSearchToken(ctx, force) {
+    const origin = await resolveOrigin();
+    const key = 'searchT:' + origin;
     if (!force) {
-      const cached = await hg.storage.get('searchT');
+      const cached = await hg.storage.get(key);
       if (typeof cached === 'string' && cached.length > 0) return cached;
     }
     const res = await fetchHtml('/', ctx);
     const m = res.data.match(/name=["']t["']\s+value=["']([^"']+)["']/);
     if (!m) throw fail('UPSTREAM_CHANGED', '搜索令牌结构已变化');
     const token = m[1].replace(/&amp;/g, '&').replace(/&#61;/g, '=').replace(/&#43;/g, '+');
-    await hg.storage.set('searchT', token, { ttlSec: 1800 });
+    await hg.storage.set(key, token, { ttlSec: 1800 });
     return token;
   }
 
@@ -420,7 +480,7 @@ export default function create(hg) {
     if (!src) throw fail('CONTENT_LOCKED', '该播放线路仅供 APP 端观看，请切换其他线路');
     let url = src;
     if (url.indexOf('//') === 0) url = 'https:' + url;
-    if (!/^https?:\/\//i.test(url)) url = SITE + (url.indexOf('/') === 0 ? url : '/' + url);
+    if (!/^https?:\/\//i.test(url)) url = (await resolveOrigin()) + (url.charAt(0) === '/' ? url : '/' + url);
     let format;
     if (type.indexOf('mpegURL') >= 0 || /\.m3u8(\?|$)/i.test(url)) format = 'hls';
     else if (type.indexOf('mp4') >= 0 || /\.mp4(\?|$)/i.test(url)) format = 'progressive';
@@ -435,7 +495,7 @@ export default function create(hg) {
     const m = raw.match(/^https?:\/\/([^\/]+)(\/[^?#]*)/i);
     if (!m) return null;
     const host = m[1].toLowerCase().replace(/:\d+$/, '');
-    if (host !== 'hhkan0.com' && host !== 'www.hhkan0.com') return null;
+    if (!/^(?:www\.)?hhkan[0-9]\.com$/.test(host)) return null;
     const path = m[2];
     let pm = path.match(/^\/detail\/(\d+)\.html$/);
     if (pm) return { mediaId: pm[1] };
@@ -637,7 +697,51 @@ export default function create(hg) {
     };
   }
 
+  // 线路探测：GET 根路径，850 质询或 2xx 都算活着，按延时排序。
+  async function probeOrigin(origin, ctx) {
+    const t0 = Date.now();
+    try {
+      const res = await rawFetch(origin + '/', ctx, {
+        timeoutMs: PROBE_TIMEOUT_MS,
+        maxBytes: 1024 * 1024,
+        retry: 0,
+        credentials: 'omit',
+      });
+      const ms = Date.now() - t0;
+      const body = typeof res.data === 'string' ? res.data : '';
+      const ok = res.ok || res.status === 850 || body.indexOf('cdndefend_js_cookie') >= 0;
+      return { origin: origin, ms: ms, ok: ok };
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return { origin: origin, ms: 0, ok: false };
+    }
+  }
+
+  async function listEndpoints(params, ctx) {
+    const refresh = !!(params && params.refresh);
+    if (!refresh) {
+      const cached = await hg.storage.get(ENDPOINT_CACHE_KEY);
+      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+        return cached.items;
+      }
+    }
+    const probed = await Promise.all(BOOTSTRAP.map((origin) => probeOrigin(origin, ctx)));
+    const alive = probed.filter((p) => p.ok).sort((a, b) => a.ms - b.ms);
+    // 全挂时也返回完整引导列表，保证非空。
+    const chosen = alive.length > 0 ? alive : probed;
+    const items = chosen.map((p) => ({
+      id: p.origin.replace(/^https:\/\/(?:www\.)?/, '').replace(/\.com$/, ''),
+      label: p.origin.replace(/^https:\/\//, ''),
+      url: p.origin,
+    }));
+    await hg.storage.set(ENDPOINT_CACHE_KEY, { at: Date.now(), items: items }, { ttlSec: ENDPOINT_TTL_SEC });
+    return items;
+  }
+
   return {
+    endpoints: {
+      list: listEndpoints,
+    },
     media: {
       getDetail: getDetail,
       resolvePlayback: resolvePlayback,
