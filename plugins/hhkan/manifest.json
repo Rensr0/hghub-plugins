@@ -1,0 +1,13 @@
+{
+  "name": "好好看插件集",
+  "description": "好好看（hhkan0.com）",
+  "plugins": [
+    {
+      "id": "hhkan",
+      "name": "好好看",
+      "version": "1.0.0",
+      "description": "好好看影视源（hhkan0.com）",
+      "url": "hhkan.js"
+    }
+  ]
+}

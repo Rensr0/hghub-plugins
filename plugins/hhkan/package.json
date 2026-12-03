@@ -1,0 +1,13 @@
+{
+  "name": "hhkan-plugin-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "mock 联测用，插件是 hhkan.js",
+  "type": "module",
+  "scripts": {
+    "test:mock": "node mock-hg-test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}
