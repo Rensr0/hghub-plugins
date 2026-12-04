@@ -1,0 +1,13 @@
+{
+  "name": "短剧大全插件",
+  "description": "短剧大全（djdq.org）",
+  "plugins": [
+    {
+      "id": "djdq",
+      "name": "短剧大全",
+      "version": "1.0.4",
+      "description": "短剧大全影视源（djdq.org）",
+      "url": "djdq.js"
+    }
+  ]
+}

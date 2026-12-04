@@ -1,12 +1,12 @@
 # hghub-plugins
 
-HGhub 的第三方片源插件，包含 [好好看](https://www.hhkan0.com)、[多多追剧](https://duoduozhuiju.com)、[101Movies](https://101movies.pages.dev) 与 [短剧网123](https://www.djw123.com) 四个片源，另附一个 VitePress 介绍页。仅供学习与研究使用。
+HGhub 的第三方片源插件，包含 [好好看](https://www.hhkan0.com)、[多多追剧](https://duoduozhuiju.com)、[101Movies](https://101movies.pages.dev)、[短剧网123](https://www.djw123.com)、[短剧大全](https://djdq.org) 与 [爱玉短剧](https://www.aiyushort.com) 六个片源，另附一个 VitePress 介绍页。仅供学习与研究使用。
 
 ## 源项目
 
 - [HGhub 仓库](https://github.com/Minireel/HGhub) — 插件的宿主应用，HPP 协议的实现方
 - [HGhub 发布页](https://github.com/Minireel/HGhub/releases/) — 各平台安装包下载
-- [好好看](https://www.hhkan0.com) / [多多追剧](https://duoduozhuiju.com) / [101Movies](https://101movies.pages.dev)（[备用域名](https://101movies.cc)）/ [短剧网123](https://www.djw123.com) — 四个片源站点
+- [好好看](https://www.hhkan0.com) / [多多追剧](https://duoduozhuiju.com) / [101Movies](https://101movies.pages.dev)（[备用域名](https://101movies.cc)）/ [短剧网123](https://www.djw123.com) / [短剧大全](https://djdq.org) / [爱玉短剧](https://www.aiyushort.com) — 六个片源站点
 
 ## 目录结构
 
@@ -15,6 +15,8 @@ plugins/hhkan/     好好看插件（hhkan.js、manifest.json、联测脚本、V
 plugins/duoduo/    多多追剧插件（duoduo.js、manifest.json、联测脚本、VERIFY.md）
 plugins/101movies/ 101Movies 插件（101movies.js、manifest.json、联测脚本、VERIFY.md）
 plugins/djw123/    短剧网123 插件（djw123.js、manifest.json、联测脚本、VERIFY.md）
+plugins/djdq/      短剧大全插件（djdq.js、manifest.json、联测脚本、VERIFY.md）
+plugins/aiyushort/ 爱玉短剧插件（aiyushort.js、manifest.json、联测脚本、VERIFY.md）
 site/             介绍页（VitePress）
 manifest.json     合集清单，供 URL 导入
 ```
@@ -53,6 +55,8 @@ cd plugins/hhkan && node mock-hg-test.mjs
 cd plugins/duoduo && node mock-dd-test.mjs
 cd plugins/101movies && node mock-101-test.mjs
 cd plugins/djw123 && node mock-djw-test.mjs   # 先 npm install（联测需 jsdom）
+cd plugins/djdq && node mock-djdq-test.mjs
+cd plugins/aiyushort && node mock-aiyushort-test.mjs
 ```
 
 详细的验证记录与已知边界见各插件目录下的 `VERIFY.md`。

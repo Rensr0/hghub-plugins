@@ -1,0 +1,13 @@
+{
+  "name": "爱玉短剧插件",
+  "description": "爱玉短剧（aiyushort.com）",
+  "plugins": [
+    {
+      "id": "aiyushort",
+      "name": "爱玉短剧",
+      "version": "1.1.7",
+      "description": "爱玉短剧影视源（aiyushort.com）",
+      "url": "aiyushort.js"
+    }
+  ]
+}

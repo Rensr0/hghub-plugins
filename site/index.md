@@ -4,7 +4,7 @@ layout: home
 hero:
   name: HGhub 片源插件
   text: 一条链接 · 三个片源
-  tagline: 为 HGhub 提供好好看、多多追剧、101Movies 与短剧网123 四个片源，覆盖首页、分类、搜索与多线路播放。单文件开源，导入即可使用。
+  tagline: 为 HGhub 提供好好看、多多追剧、101Movies、短剧网123、短剧大全与爱玉短剧六个片源，覆盖首页、分类、搜索与多线路播放。单文件开源，导入即可使用。
   image:
     src: /app-icon.svg
     alt: HGhub
@@ -38,6 +38,16 @@ features:
     details: 免费短剧专站，全集与分集版并存，多线路切换。
     link: https://www.djw123.com/
     linkText: 访问站点
+  - icon: 📡
+    title: 短剧大全
+    details: 万余部短剧聚合，分集线与合集线并存，多线路自动换线。
+    link: https://djdq.org/
+    linkText: 访问站点
+  - icon: 🌸
+    title: 爱玉短剧
+    details: 真人剧、漫剧、AI 剧分类齐全，签名 MP4 直链起播。
+    link: https://www.aiyushort.com/
+    linkText: 访问站点
   - icon: 🧩
     title: 单文件零依赖
     details: 单个 js 文件即为完整插件，无需安装依赖或构建。修改后以相同 ID 重新导入即可生效。
@@ -50,7 +60,7 @@ features:
 import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 </script>
 
-## 四个插件，四种片源
+## 六个插件，六种片源
 
 [好好看](https://www.hhkan0.com)是一个影视站点，收录电影、电视剧、综艺与动漫，支持按片名搜索。
 
@@ -59,6 +69,10 @@ import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 [101Movies](https://101movies.pages.dev)是第三个影视站点，影片信息来自 TMDB，单部影片聚合多条线路。它提供两个等效的访问域名，可在插件页的“站点线路”中切换。
 
 [短剧网123](https://www.djw123.com)是第四个片源，专注免费短剧：既有全集合并的单视频，也有第 1 集到第 N 集的分集版，同一部剧常提供多条线路。搜索前需过一次滑块验证（弹窗里拖一下即可，之后长期免验）。
+
+[短剧大全](https://djdq.org)收录万余部短剧，按最新/完结/榜单/题材分类。同一集常见多条线路：分集线边界准确、合集线整部一条，插件按线路建列表，首播自动探测可用线路。
+
+[爱玉短剧](https://www.aiyushort.com)分真人剧、漫剧与 AI 剧三个频道，支持题材、年份与热度筛选，播放地址为签名 MP4 直链，起播快。
 
 三个插件均免费开源。安装 HGhub 后，将下方任一链接复制到导入框即可使用。
 

@@ -1,6 +1,6 @@
 {
   "name": "HGhub 片源插件集",
-  "description": "好好看 + 多多追剧 + 101Movies",
+  "description": "好好看 + 多多追剧 + 101Movies + 短剧网123 + 短剧大全 + 爱玉短剧",
   "plugins": [
     {
       "id": "hhkan",
@@ -26,9 +26,23 @@
     {
       "id": "djw123",
       "name": "短剧网123",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "短剧网123 免费短剧源（djw123.com）",
       "url": "plugins/djw123/djw123.js"
+    },
+    {
+      "id": "djdq",
+      "name": "短剧大全",
+      "version": "1.0.4",
+      "description": "短剧大全影视源（djdq.org）",
+      "url": "plugins/djdq/djdq.js"
+    },
+    {
+      "id": "aiyushort",
+      "name": "爱玉短剧",
+      "version": "1.1.7",
+      "description": "爱玉短剧影视源（aiyushort.com）",
+      "url": "plugins/aiyushort/aiyushort.js"
     }
   ]
 }
