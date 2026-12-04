@@ -12,19 +12,19 @@
 export const meta = {
   id: 'djw123',
   name: '短剧网123',
-  version: '1.0.2',
+  version: '1.0.3',
   protocol: 1,
   kind: 'source',
   description: '短剧网123 免费短剧源（djw123.com）',
   homepage: 'https://www.djw123.com',
   features: ['webview'],
+  timeouts: { read: 30 },
 };
 
 export default function create(hg) {
   const BASE = 'https://www.djw123.com';
   // 与站点搜索框一致的第 1 页形态；翻页走 /search/{词}----------{页}---.html
   const SEARCH_PAGE1 = '/search/-------------.html';
-  const VERIFY_PATH = SEARCH_PAGE1 + '?wd=%E7%9F%AD%E5%89%A7';
   const NUM_RE = /^\d+$/;
 
   function fail(code, msg) {
@@ -33,6 +33,32 @@ export default function create(hg) {
 
   function isVerifyWall(html) {
     return html.indexOf('<title>安全验证') >= 0 || html.indexOf('verify_slider_init') >= 0;
+  }
+
+  // 站点对搜索类请求限速（同会话搜索间隔 ≥3 秒，超频返回「系统提示」页）
+  function isRatePage(html) {
+    return html.indexOf('系统提示') >= 0 && html.indexOf('频繁') >= 0;
+  }
+
+  let lastSearchAt = 0;
+  async function paceSearch(ctx) {
+    const wait = 3000 - (Date.now() - lastSearchAt);
+    if (wait > 0) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, wait);
+        if (ctx && ctx.signal) {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new hg.PluginError('CANCELLED', '已取消'));
+            },
+            { once: true }
+          );
+        }
+      });
+    }
+    lastSearchAt = Date.now();
   }
 
   async function fetchPage(path, ctx) {
@@ -46,7 +72,11 @@ export default function create(hg) {
     });
     const html = String(res.data || '');
     if (isVerifyWall(html)) {
-      throw fail('AUTH_REQUIRED', '搜索需要先完成安全验证：在插件面板点「完成安全验证」');
+      await hg.storage.delete('verifiedAt');
+      throw fail('AUTH_REQUIRED', '搜索需要先完成安全验证：在插件面板点「验证码验证」');
+    }
+    if (isRatePage(html)) {
+      throw new hg.PluginError('RATE_LIMITED', '搜索过于频繁，请 3 秒后重试', { retryAfterSec: 3 });
     }
     return { html: html, doc: hg.html.parse(html) };
   }
@@ -222,7 +252,19 @@ export default function create(hg) {
       page <= 1
         ? SEARCH_PAGE1 + '?wd=' + encodeURIComponent(query)
         : '/search/' + encodeURIComponent(query) + '----------' + page + '---.html';
-    const { doc } = await fetchPage(path, ctx);
+    await paceSearch(ctx);
+    const { html, doc } = await fetchPage(path, ctx);
+    // 拿不到结果页特征时不静默返回空，明确报错（避免「验证误判 + 空结果」双重假象）
+    if (html.indexOf('search-con') < 0 && html.indexOf('在线搜索') < 0) {
+      const t = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '?';
+      const body = html
+        .replace(/<script[\s\S]*?<\/script>/g, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      throw fail('UPSTREAM_CHANGED', '搜索页响应异常（title=' + t + '，' + html.length + ' 字节）：' + body);
+    }
     return pageOfCards(doc, page, doc.first('div.search-con'));
   }
 
@@ -395,8 +437,13 @@ export default function create(hg) {
     return null;
   }
 
-  // ---------- 安全验证（WebView）----------
-  async function wallUp(ctx) {
+  // ---------- 安全验证 ----------
+  // 以「搜索结果页特征」做正向判定：响应是墙页/空页/乱码都一律视为未验证，
+  // 避免把异常响应误报成已验证（曾导致面板自己显示验证完成但搜索不通）。
+  async function probeVerified(ctx) {
+    const cached = await hg.storage.get('verifiedAt');
+    if (cached && Date.now() - Number(cached) < 120000) return true;
+    await paceSearch(ctx);
     const res = await hg.http.fetch({
       url: BASE + SEARCH_PAGE1 + '?wd=%E7%88%B1',
       method: 'GET',
@@ -405,35 +452,110 @@ export default function create(hg) {
       timeoutMs: 12000,
       signal: ctx && ctx.signal,
     });
-    return isVerifyWall(String(res.data || ''));
+    const html = String(res.data || '');
+    if (isVerifyWall(html)) return false;
+    const ok = html.indexOf('search-con') >= 0 || html.indexOf('在线搜索') >= 0;
+    if (ok) await hg.storage.set('verifiedAt', Date.now());
+    else await hg.storage.delete('verifiedAt');
+    return ok;
+  }
+
+  function verifyForm(msg) {
+    return {
+      title: '安全验证',
+      description: msg || '输入图片中的字符，通过后即可搜索。',
+      fields: [
+        {
+          key: 'code',
+          type: 'captcha',
+          label: '图形验证码',
+          required: true,
+          image: BASE + '/verify/index.html?r=' + Date.now(),
+        },
+      ],
+      submitLabel: '验证',
+    };
+  }
+
+  async function checkNumericCode(code, ctx) {
+    const res = await hg.http.fetch({
+      url: BASE + '/ajax/verify_check?type=search',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: 'mode=numeric&verify=' + encodeURIComponent(code),
+      responseType: 'json',
+      timeoutMs: 12000,
+      signal: ctx && ctx.signal,
+    });
+    return res.data || {};
   }
 
   const auth = {
-    async getMethods(_params, _ctx) {
-      const methods = [];
+    async getMethods(_params, ctx) {
+      // 先碰一次站点首页，把 PHPSESSID 建在插件罐里；验证码图片与提交共用该会话
+      try {
+        await hg.http.fetch({
+          url: BASE + '/',
+          method: 'GET',
+          responseType: 'text',
+          timeoutMs: 10000,
+          signal: ctx && ctx.signal,
+        });
+      } catch (e) {
+        // 建会话失败不阻断表单弹出
+      }
+      const methods = [
+        {
+          id: 'code',
+          label: '验证码验证',
+          form: verifyForm(),
+        },
+      ];
       if (hg.webview && hg.env.features.indexOf('webview') >= 0) {
-        methods.push({ id: 'verify', label: '完成安全验证' });
+        methods.push({ id: 'slider', label: '拼图验证（网页）' });
       }
       return { methods: methods };
     },
     async submit(params, ctx) {
       const methodId = String((params && params.methodId) || '');
-      if (methodId !== 'verify') throw fail('INVALID_ARGUMENT', '未知的操作');
-      if (!hg.webview) throw fail('UNSUPPORTED', '当前宿主不支持网页视图');
-      await hg.webview.open({
-        url: BASE + VERIFY_PATH,
-        title: '完成安全验证',
-        doneWhen: { urlPrefix: BASE + '/search' },
-        timeoutSec: 300,
-      });
-      if (await wallUp(ctx)) {
-        throw fail('AUTH_INVALID', '验证尚未通过，请在弹出页面完成拼图');
+      const values = (params && params.values) || {};
+      if (methodId === 'code') {
+        const code = String(values.code || '').trim();
+        if (!code) throw fail('INVALID_ARGUMENT', '请输入图形验证码');
+        const r = await checkNumericCode(code, ctx);
+        if (Number(r.code) !== 1) {
+          return {
+            status: 'next',
+            form: verifyForm(String(r.msg || '验证码错误，请输入新图中的字符。')),
+          };
+        }
+      } else if (methodId === 'slider') {
+        if (!hg.webview) throw fail('UNSUPPORTED', '当前宿主不支持网页视图');
+        try {
+          await hg.webview.open({
+            url: BASE + '/search/-------------.html',
+            title: '完成安全验证',
+            doneWhen: { urlPrefix: BASE + '/search' },
+            timeoutSec: 600,
+          });
+        } catch (e) {
+          // 拖完拼图后点「关闭」走 CANCELLED、超时走 TIMEOUT：都按实际验证状态判定
+          if (!e || (e.code !== 'CANCELLED' && e.code !== 'TIMEOUT')) throw e;
+        }
+      } else {
+        throw fail('INVALID_ARGUMENT', '未知的操作');
+      }
+      if (!(await probeVerified(ctx))) {
+        throw fail('AUTH_INVALID', '验证尚未生效，请重试');
       }
       return { status: 'ok', user: { id: 'verified', name: '已验证' } };
     },
     async getProfile(_params, ctx) {
       try {
-        return (await wallUp(ctx)) ? null : { id: 'verified', name: '已验证' };
+        return (await probeVerified(ctx)) ? { id: 'verified', name: '已验证' } : null;
       } catch (e) {
         if (e && e.code === 'CANCELLED') throw e;
         return null;
