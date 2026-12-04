@@ -20,7 +20,7 @@
 export const meta = {
   id: 'aiyushort',
   name: '爱玉短剧',
-  version: '1.2.2',
+  version: '1.2.3',
   protocol: 1,
   description: '爱玉短剧影视源（aiyushort.com）',
   homepage: 'https://aiyushort.com/',
@@ -741,6 +741,53 @@ export default function create(hg) {
     return lines.join('\n');
   }
 
+  // ---- 内存预存（成品分片）：硬顶 8MiB LRU，按媒体地址换代；不碰 hg.storage（256KiB/5MiB 会满）。
+  // 只在初始段变换时预热前几段——播放中的调用绝不搭车预取（会把当前段响应拖慢，串行拉片净亏）。
+  let fragGen = '';
+  const fragCache = new Map();
+  let fragBytes = 0;
+  const FRAG_CACHE_MAX = 8 * 1024 * 1024;
+
+  function touchCache(state) {
+    const g = String((state && state.media) || '');
+    if (g !== fragGen) {
+      fragCache.clear();
+      fragBytes = 0;
+      fragGen = g;
+    }
+  }
+
+  function putCache(segIdx, data) {
+    if (!data || !data.length || data.length > 4 * 1024 * 1024) return;
+    const prev = fragCache.get(segIdx);
+    if (prev) fragBytes -= prev.length;
+    fragCache.set(segIdx, data);
+    fragBytes += data.length;
+    while (fragBytes > FRAG_CACHE_MAX && fragCache.size > 1) {
+      const oldest = fragCache.keys().next().value;
+      const d = fragCache.get(oldest);
+      fragCache.delete(oldest);
+      fragBytes -= d.length;
+    }
+  }
+
+  async function warmUp(idx, state, ctx) {
+    const t0 = Date.now();
+    for (let i = 0; i < idx.segs.length && i < 6; i++) {
+      if (Date.now() - t0 > 5000) break;
+      if (fragCache.has(i)) continue;
+      try {
+        const g = idx.segs[i];
+        const enc = await fetchSegBytes(state.media, g.off, g.end, ctx);
+        putCache(i, await buildFragment(idx, { off: g.off, seq: i, pick: g.pick }, state.key || '', enc));
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+        break;
+      }
+    }
+    hg.log.info('aiy 预存就绪：' + fragCache.size + ' 段 / ' + Math.round(fragBytes / 1024) + 'KB');
+  }
+
   // 密文区间自取：宿主只取回极小载体，真正的密文由变换内部按 Range 拉取。
   async function fetchSegBytes(media, off, end, ctx) {
     const need = end - off;
@@ -777,17 +824,25 @@ export default function create(hg) {
     if (kind === 'segment') {
       const idx = state.idx;
       if (!idx || !idx.tracks || !idx.tracks.length) throw fail('UPSTREAM_CHANGED', '缺少样本索引');
+      touchCache(state);
       if (which === 'init') {
         const out = buildInit(idx);
         hg.log.info('aiy 初始段变换：' + out.length + 'B');
+        await warmUp(idx, state, ctx);
         return { data: out, contentType: 'video/mp4' };
       }
       const segIdx = which === '' ? NaN : Number(which);
       if (!isFinite(segIdx) || !idx.segs || !idx.segs[segIdx]) throw fail('NOT_FOUND', '分片不存在');
+      const hit = fragCache.get(segIdx);
+      if (hit) {
+        hg.log.info('aiy 分片 #' + segIdx + '：命中预存 ' + hit.length + 'B');
+        return { data: hit, contentType: 'video/mp4' };
+      }
       const g = idx.segs[segIdx];
       try {
         const enc = await fetchSegBytes(state.media, g.off, g.end, ctx);
         const out = await buildFragment(idx, { off: g.off, seq: segIdx, pick: g.pick }, state.key, enc);
+        putCache(segIdx, out);
         hg.log.info('aiy 分片解密 #' + segIdx + '：' + out.length + 'B');
         return { data: out, contentType: 'video/mp4' };
       } catch (e) {
