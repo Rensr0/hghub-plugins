@@ -26,7 +26,7 @@
     {
       "id": "djw123",
       "name": "短剧网123",
-      "version": "1.0.4",
+      "version": "1.0.3",
       "description": "短剧网123 免费短剧源（djw123.com）",
       "url": "plugins/djw123/djw123.js"
     },
@@ -40,7 +40,7 @@
     {
       "id": "aiyushort",
       "name": "爱玉短剧",
-      "version": "1.1.7",
+      "version": "1.2.2",
       "description": "爱玉短剧影视源（aiyushort.com）",
       "url": "plugins/aiyushort/aiyushort.js"
     }

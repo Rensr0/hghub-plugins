@@ -4,10 +4,10 @@
  * 站点把 MP4 做了 CENC（AES-CTR）样本加密（schm=cenc，tenc 全 8 字节 IV，
  * 取号响应带 16 字节 key），浏览器用 mp4box 页面内解密。插件在宿主侧等价实现：
  *
- *   resolvePlayback  →  返回 HLS 流（url 为极小载体页）+ 两级变换：
+ *   resolvePlayback  →  返回 HLS 流（url 为极小载体页）+ 两级变换（明文/加密同管线）：
  *     transforms.playlist → 把载体字节替换为 fMP4-HLS 多段清单（每段独立载体 URL）
- *     transforms.segment  → 初始段由样本索引组装；分片按 Range 自取密文后解密
- *                            （AES-CTR，IV||8 零），打包成 moof+mdat
+ *     transforms.segment  → 初始段由样本索引组装；分片按 Range 自取后打包成 moof+mdat
+ *                            （加密集 AES-CTR 解密，IV||8 零；明文集免解密直通）
  *
  * 宿主侧硬约束（协议固定）：transformResource 调用预算上限 10 秒、参数/结果各 ≤8MiB、
  * hg.storage 单值 ≤256KiB。故样本索引随变换 state 下发（不进存储），分片密文用小 Range
@@ -20,7 +20,7 @@
 export const meta = {
   id: 'aiyushort',
   name: '爱玉短剧',
-  version: '1.1.7',
+  version: '1.2.2',
   protocol: 1,
   description: '爱玉短剧影视源（aiyushort.com）',
   homepage: 'https://aiyushort.com/',
@@ -81,7 +81,7 @@ export default function create(hg) {
       headers: { 'User-Agent': UA, Referer: BASE + '/', Accept: 'text/html' },
       query: query,
       responseType: 'text',
-      timeoutMs: 20000,
+      timeoutMs: 10000,
       maxBytes: 8 * 1024 * 1024,
       retry: 1,
       signal: ctx && ctx.signal,
@@ -92,19 +92,25 @@ export default function create(hg) {
   }
 
   async function getJson(path, query, ctx) {
-    const res = await hg.http.fetch({
-      url: BASE + path,
-      method: 'GET',
-      headers: { 'User-Agent': UA, Referer: BASE + '/', Accept: 'application/json' },
-      query: query,
-      responseType: 'json',
-      timeoutMs: 20000,
-      maxBytes: 2 * 1024 * 1024,
-      retry: 1,
-      signal: ctx && ctx.signal,
-    });
-    if (res.status >= 400) throw fail('UPSTREAM_ERROR', '来源返回错误（' + res.status + '）');
-    return res.data;
+    try {
+      const res = await hg.http.fetch({
+        url: BASE + path,
+        method: 'GET',
+        headers: { 'User-Agent': UA, Referer: BASE + '/', Accept: 'application/json' },
+        query: query,
+        responseType: 'json',
+        timeoutMs: 10000,
+        maxBytes: 4 * 1024 * 1024,
+        retry: 1,
+        signal: ctx && ctx.signal,
+      });
+      if (res.status >= 400) throw fail('UPSTREAM_ERROR', '来源返回错误（' + res.status + '）');
+      return res.data;
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      // 带上取数上下文，宿主日志只留兜底文案时也能定位是哪一步炸的
+      throw fail((e && e.code) || 'UPSTREAM_ERROR', '取号接口：' + String((e && e.message) || e));
+    }
   }
 
   function decodeEntities(s) {
@@ -328,7 +334,11 @@ export default function create(hg) {
   }
 
   // 采样表：stts 时长 / stsz 大小 / stco+stsc 偏移 / stss 同步 / senc IV
-  function parseTrackStbl(buf, stbl, ivSize) {
+  // 大文件样本表可上万：长同步循环必须按批真让出（宿主「单段同步 1 秒」超限即强断报「插件调用超时」）
+  const yieldNow = () => new Promise((r) => setTimeout(r, 0));
+  const capCnt = (n, box, per, at) => Math.max(0, Math.min(n, Math.floor((box.end - at) / per) || 0));
+
+  async function parseTrackStbl(buf, stbl, ivSize) {
     const kids = listBoxes(buf, stbl.start + stbl.hdr, stbl.end);
     const get = (t) => kids.find((k) => k.type === t) || null;
     const sizes = [];
@@ -336,7 +346,8 @@ export default function create(hg) {
     if (stsz) {
       const p = stsz.start + stsz.hdr + 4;
       const constSize = readU32(buf, p);
-      const cnt = readU32(buf, p + 4);
+      const raw = readU32(buf, p + 4);
+      const cnt = constSize ? Math.min(raw, 2000000) : capCnt(raw, stsz, 4, p + 8);
       if (constSize) for (let i = 0; i < cnt; i++) sizes.push(constSize);
       else for (let i = 0; i < cnt; i++) sizes.push(readU32(buf, p + 8 + i * 4));
     }
@@ -344,18 +355,19 @@ export default function create(hg) {
     const stts = get('stts');
     if (stts) {
       const p = stts.start + stts.hdr + 4;
-      const n = readU32(buf, p);
+      const n = capCnt(readU32(buf, p), stts, 8, p + 4);
       for (let i = 0; i < n; i++) {
         const cnt = readU32(buf, p + 4 + i * 8);
         const d = readU32(buf, p + 8 + i * 8);
-        for (let k = 0; k < cnt; k++) durs.push(d);
+        for (let k = 0; k < cnt && durs.length < 2000000; k++) durs.push(d);
+        if ((i & 255) === 255) await yieldNow();
       }
     }
     const sync = {};
     const stss = get('stss');
     if (stss) {
       const p = stss.start + stss.hdr + 4;
-      const n = readU32(buf, p);
+      const n = capCnt(readU32(buf, p), stss, 4, p + 4);
       for (let i = 0; i < n; i++) sync[readU32(buf, p + 4 + i * 4)] = true;
     }
     const coffs = [];
@@ -363,14 +375,15 @@ export default function create(hg) {
     if (ctts) {
       const p = ctts.start + ctts.hdr;
       const ver = buf[p];
-      const n = readU32(buf, p + 4);
+      const n = capCnt(readU32(buf, p + 4), ctts, 8, p + 8);
       let q = p + 8;
       for (let i = 0; i < n; i++) {
         const cnt = readU32(buf, q);
         const off = readU32(buf, q + 4);
         const val = ver === 1 ? (off | 0) : off;
-        for (let k = 0; k < cnt; k++) coffs.push(val);
+        for (let k = 0; k < cnt && coffs.length < 2000000; k++) coffs.push(val);
         q += 8;
+        if ((i & 255) === 255) await yieldNow();
       }
     }
     const chunkOffs = [];
@@ -378,11 +391,11 @@ export default function create(hg) {
     const co64 = get('co64');
     if (stco) {
       const p = stco.start + stco.hdr + 4;
-      const n = readU32(buf, p);
+      const n = capCnt(readU32(buf, p), stco, 4, p + 4);
       for (let i = 0; i < n; i++) chunkOffs.push(readU32(buf, p + 4 + i * 4));
     } else if (co64) {
       const p = co64.start + co64.hdr + 4;
-      const n = readU32(buf, p);
+      const n = capCnt(readU32(buf, p), co64, 8, p + 4);
       for (let i = 0; i < n; i++) {
         chunkOffs.push(Number(new DataView(buf.buffer, buf.byteOffset).getBigUint64(p + 4 + i * 8)));
       }
@@ -391,7 +404,7 @@ export default function create(hg) {
     const stsc = get('stsc');
     if (stsc) {
       const p = stsc.start + stsc.hdr + 4;
-      const n = readU32(buf, p);
+      const n = capCnt(readU32(buf, p), stsc, 12, p + 4);
       for (let i = 0; i < n; i++) runs.push({ first: readU32(buf, p + 4 + i * 12), per: readU32(buf, p + 8 + i * 12) });
     }
     const samples = [];
@@ -404,6 +417,7 @@ export default function create(hg) {
         samples.push({ off: off, size: sizes[si], dur: durs[si] || 0, sync: !!sync[si + 1], coff: coffs[si] || 0, iv: '' });
         off += sizes[si];
       }
+      if ((ci & 255) === 255) await yieldNow();
     }
     const senc = get('senc');
     if (senc) {
@@ -438,20 +452,31 @@ export default function create(hg) {
     let buf = (await hg.http.fetch(opts)).data;
     let moov = listBoxes(buf, 0, buf.length).find((b) => b.type === 'moov');
     if (!moov) {
-      // moov 在尾部的排布：取最后 512KB
-      buf = (await hg.http.fetch(Object.assign({}, opts, { headers: { 'User-Agent': UA, Range: 'bytes=-524288' } }))).data;
+      // moov 在尾部的排布：取最后 512KB（maxBytes 必须容得下整段，否则必报「响应体超过 maxBytes」）
+      buf = (
+        await hg.http.fetch(Object.assign({}, opts, { headers: { 'User-Agent': UA, Range: 'bytes=-524288' }, maxBytes: 560 * 1024 }))
+      ).data;
       moov = listBoxes(buf, 0, buf.length).find((b) => b.type === 'moov');
       return moov ? { buf: buf, moov: moov } : null;
     }
     if (moov.end > buf.length) {
-      buf = (await hg.http.fetch(Object.assign({}, opts, { headers: { 'User-Agent': UA, Range: 'bytes=0-' + (moov.end - 1) } }))).data;
+      // moov 跨过首窗：补取到 moov 末尾（maxBytes 按实际长度放宽）
+      buf = (
+        await hg.http.fetch(Object.assign({}, opts, { headers: { 'User-Agent': UA, Range: 'bytes=0-' + (moov.end - 1) }, maxBytes: moov.end + 8192 }))
+      ).data;
       moov = listBoxes(buf, 0, buf.length).find((b) => b.type === 'moov');
     }
     return moov ? { buf: buf, moov: moov } : null;
   }
 
   async function buildIndex(media, ctx) {
-    const got = await fetchMoov(media, ctx);
+    let got = null;
+    try {
+      got = await fetchMoov(media, ctx);
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      throw fail((e && e.code) || 'UPSTREAM_ERROR', '取 moov：' + String((e && e.message) || e));
+    }
     if (!got) throw fail('UPSTREAM_CHANGED', 'MP4 缺少 moov');
     const buf = got.buf;
     const moov = got.moov;
@@ -475,7 +500,7 @@ export default function create(hg) {
       const entry0 = stsd && listBoxes(buf, stsd.start + stsd.hdr + 8, stsd.end)[0];
       const tenc = entry0 && findDeep(buf, entry0, 'tenc');
       if (tenc) ivSize = buf[tenc.start + tenc.hdr + 7] || 8;
-      const samples = parseTrackStbl(buf, stbl, ivSize);
+      const samples = await parseTrackStbl(buf, stbl, ivSize);
       // 构建 init 段要用的原始盒：tkhd+mdhd+hdlr+vmhd|smhd+dinf，按序拼接存档
       const auxParts = [];
       for (const t of ['tkhd', 'mdhd', 'hdlr', 'vmhd', 'smhd', 'dinf']) {
@@ -499,13 +524,16 @@ export default function create(hg) {
         const s = tr.samples[i];
         all.push({ tr: tr, i: i, off: s.off, end: s.off + s.size, dur: s.dur / tr.timescale });
       }
+      await yieldNow();
     }
     all.sort((a, b) => a.off - b.off);
+    await yieldNow();
     const segs = [];
     let cur = [];
     let curBytes = 0;
     let curDur = 0;
-    for (const s of all) {
+    for (let ai = 0; ai < all.length; ai++) {
+      const s = all[ai];
       cur.push(s);
       curBytes += s.end - s.off;
       curDur += s.dur;
@@ -515,25 +543,37 @@ export default function create(hg) {
         curBytes = 0;
         curDur = 0;
       }
+      if ((ai & 4095) === 4095) await yieldNow();
     }
     if (cur.length) segs.push(cur);
-    return {
-      media: media,
-      mvhd: mvhd ? hg.codec.base64Encode(buf.slice(mvhd.start, mvhd.end)) : '',
-      tracks: tracks.map((t) => ({
-        id: t.id,
-        kind: t.kind,
-        timescale: t.timescale,
-        entry: t.entry,
-        aux: t.aux,
-        samples: t.samples.map((s) => [s.off, s.size, s.dur, s.sync ? 1 : 0, s.iv, s.coff || 0]),
-      })),
-      segs: segs.map((g) => ({
+    // 样本转元组、分片 pick 展开都要分批让出：大文件 2 万样本，连续同步会撞 1 秒切片上限
+    const tracksOut = [];
+    for (const t of tracks) {
+      const tuples = [];
+      for (let i = 0; i < t.samples.length; i++) {
+        const s = t.samples[i];
+        tuples.push([s.off, s.size, s.dur, s.sync ? 1 : 0, s.iv, s.coff || 0]);
+        if ((i & 4095) === 4095) await yieldNow();
+      }
+      tracksOut.push({ id: t.id, kind: t.kind, timescale: t.timescale, entry: t.entry, aux: t.aux, samples: tuples });
+      await yieldNow();
+    }
+    const segsOut = [];
+    for (let gi = 0; gi < segs.length; gi++) {
+      const g = segs[gi];
+      segsOut.push({
         off: g[0].off,
         end: g[g.length - 1].end,
         inf: Math.round(g.reduce((a, b) => a + b.dur, 0) * 1000) / 1000,
         pick: g.map((s) => [s.tr.id, s.i]),
-      })),
+      });
+      if ((gi & 15) === 15) await yieldNow();
+    }
+    return {
+      media: media,
+      mvhd: mvhd ? hg.codec.base64Encode(buf.slice(mvhd.start, mvhd.end)) : '',
+      tracks: tracksOut,
+      segs: segsOut,
     };
   }
 
@@ -609,7 +649,8 @@ export default function create(hg) {
 
   // seg 形如 { off, seq, pick: [[trackId, sampleIdx], ...] }；样本存的是元组 [off, size, dur, sync, iv, coff]
   async function buildFragment(index, seg, keyHex, encData) {
-    const keyBytes = hg.codec.hexDecode(keyHex);
+    // keyHex 为空 = 明文集，样本原样打包（免解密直通）
+    const keyBytes = keyHex ? hg.codec.hexDecode(keyHex) : null;
     const perTrack = [];
     for (const tr of index.tracks) {
       const picks = seg.pick.filter((p) => p[0] === tr.id);
@@ -660,7 +701,7 @@ export default function create(hg) {
       for (const it of pt.items) {
         const start = it.s[0] - seg.off;
         const enc = encData.slice(start, start + (it.s[1] || 0));
-        chunks.push(decryptSample(keyBytes, it.s[4], enc));
+        chunks.push(keyBytes ? decryptSample(keyBytes, it.s[4], enc) : enc);
         // 逐样本 aesDecrypt 跨桥且密集：每 24 样本用宏任务真让出事件循环
         //（微任务未必算「让出」，连续同步 >1 秒会被宿主强断并重建运行时）
         if (++tick % 24 === 0) await new Promise((r) => setTimeout(r, 0));
@@ -679,9 +720,11 @@ export default function create(hg) {
   // 不用 EXT-X-BYTERANGE：宿主对「带字节变换的 BYTERANGE」明确 UNSUPPORTED；
   // 也不整文件交付：全量 GET 大文件会被限流挂死，且 8MiB 变换上限装不下大集。
   function buildPlaylist(state) {
-    const segs = (state.idx && state.idx.segs) || [];
+    // 只带各段时长（durs）：state 里绝不放样本索引——同一对象被 playlist/segment 两处引用
+    // 会被宿主可传递性检查判「不可传递」（要求纯树形值）
+    const durs = state.durs || [];
     let maxInf = 1;
-    for (const s of segs) maxInf = Math.max(maxInf, Math.ceil(s.inf));
+    for (const d of durs) maxInf = Math.max(maxInf, Math.ceil(d));
     const lines = [
       '#EXTM3U',
       '#EXT-X-VERSION:7',
@@ -690,8 +733,8 @@ export default function create(hg) {
       '#EXT-X-PLAYLIST-TYPE:VOD',
       '#EXT-X-MAP:URI="' + segUrl(INIT_CARRIER, 'init') + '"',
     ];
-    for (let i = 0; i < segs.length; i++) {
-      lines.push('#EXTINF:' + segs[i].inf.toFixed(3) + ',');
+    for (let i = 0; i < durs.length; i++) {
+      lines.push('#EXTINF:' + Number(durs[i] || 0).toFixed(3) + ',');
       lines.push(segUrl(INIT_CARRIER, i));
     }
     lines.push('#EXT-X-ENDLIST');
@@ -728,7 +771,7 @@ export default function create(hg) {
     hg.log.info('aiy 变换进入：' + kind + '/' + (which || '-') + ' data=' + (params.data && params.data.length ? params.data.length : 0) + 'B');
     if (kind === 'playlist') {
       const out = utf8(buildPlaylist(state));
-      hg.log.info('aiy 播放列表变换：' + ((state.idx && state.idx.segs) || []).length + ' 段');
+      hg.log.info('aiy 播放列表变换：' + ((state.durs || []).length) + ' 段');
       return { data: out, contentType: 'application/vnd.apple.mpegurl' };
     }
     if (kind === 'segment') {
@@ -741,7 +784,6 @@ export default function create(hg) {
       }
       const segIdx = which === '' ? NaN : Number(which);
       if (!isFinite(segIdx) || !idx.segs || !idx.segs[segIdx]) throw fail('NOT_FOUND', '分片不存在');
-      if (!state.key) throw fail('UPSTREAM_ERROR', '缺少解密密钥');
       const g = idx.segs[segIdx];
       try {
         const enc = await fetchSegBytes(state.media, g.off, g.end, ctx);
@@ -855,6 +897,8 @@ export default function create(hg) {
       return s && Array.isArray(s.episodes) && s.episodes.length > 0;
     });
     if (sources.length === 0) throw fail('UPSTREAM_CHANGED', '未解析到分集数据');
+    // 进度标记：预算被宿主强杀时，日志停在哪一步就是死在哪一步
+    hg.log.info('aiy 详情就绪：' + sources.length + ' 线路');
 
     const usable = [];
     for (let si = 0; si < sources.length; si++) {
@@ -910,11 +954,11 @@ export default function create(hg) {
       let key = data && typeof data.key === 'string' ? data.key : '';
       if (!url) throw fail('CONTENT_LOCKED', '该分集暂无可用地址');
       let durationSec = Number(data.duration) > 0 ? Number(data.duration) : undefined;
-      // 无 key 的集是明文 MP4（部分集/部分 CDN），直接交宿主播
-      if (!key) return { url: url, key: '', idx: null, plain: true, durationSec: durationSec };
-      // CENC 加密：建样本索引（顺带充当可达性探测），小分片多段交变换解密
+      // 明文（key 空）与 CENC 一律走小分片管线：建样本索引（顺带充当可达性探测），
+      // 明文集免解密直通。不再直交 progressive——宿主媒体代理全量取 CDN 有 Referer/挂死风险。
+      hg.log.info('aiy 取号 ok：' + (key ? 'CENC' : '明文') + '，建索引中');
       const idx = await buildIndex(url, ctx);
-      return { url: url, key: key, idx: idx, plain: false, durationSec: durationSec };
+      return { url: url, key: key || '', idx: idx, plain: !key, durationSec: durationSec };
     };
 
     // 先试请求的线路；失败后其余候选并发抢跑，谁先可用用谁
@@ -937,28 +981,20 @@ export default function create(hg) {
     }
 
     const v = winner.value;
-    hg.log.info('aiy 解析完成：' + (v.plain ? '明文 progressive' : 'CENC fMP4-HLS') + '，线路 ' + candidates.length + ' 条');
-    const stream = v.plain
-      ? {
-          url: v.url,
-          kind: 'media',
-          format: 'progressive',
-          label: String(winner.item.s.name || '默认'),
-          serverId: winner.item.sid,
-          // 上游 CDN 对带 Referer 的请求回 403，不附加任何头
-        }
-      : {
-          // 载体只作播放列表变换入口（robots.txt，858B）；真正的地址在变换产物里
-          url: INIT_CARRIER,
-          kind: 'media',
-          format: 'hls',
-          label: String(winner.item.s.name || '默认'),
-          serverId: winner.item.sid,
-          transforms: {
-            playlist: { type: 'plugin', name: 'aiy', state: { media: v.url, idx: v.idx } },
-            segment: { type: 'plugin', name: 'aiy', state: { media: v.url, key: v.key, idx: v.idx } },
-          },
-        };
+    hg.log.info('aiy 解析完成：' + (v.plain ? '明文 fMP4-HLS（免解密）' : 'CENC fMP4-HLS') + '，线路 ' + candidates.length + ' 条');
+    // 载体只作播放列表变换入口（robots.txt，858B）；真正的地址在变换产物里。
+    // 明文/加密同管线，只差分片变换里解不解决。
+    const stream = {
+      url: INIT_CARRIER,
+      kind: 'media',
+      format: 'hls',
+      label: String(winner.item.s.name || '默认'),
+      serverId: winner.item.sid,
+      transforms: {
+        playlist: { type: 'plugin', name: 'aiy', state: { media: v.url, durs: v.idx.segs.map((g) => g.inf) } },
+        segment: { type: 'plugin', name: 'aiy', state: { media: v.url, key: v.key, idx: v.idx } },
+      },
+    };
     return {
       streams: [stream],
       servers: usable
@@ -1016,7 +1052,21 @@ export default function create(hg) {
     home: { getSections: getSections },
     catalog: { getCategories: getCategories, list: catalogList },
     search: { search: search },
-    media: { getDetail: getDetail, resolvePlayback: resolvePlayback, matchUrl: matchUrl },
+    media: {
+      getDetail: getDetail,
+      // 全程兜底日志：run() 之外的失败（详情页/剧集解析等）此前是静默的
+      resolvePlayback: async function (params, ctx) {
+        try {
+          return await resolvePlayback(params, ctx);
+        } catch (e) {
+          if (!e || e.code !== 'CANCELLED') {
+            hg.log.error('aiy 解析失败：' + ((e && e.code) || '异常') + ' ' + String((e && e.message) || e).slice(0, 160));
+          }
+          throw e;
+        }
+      },
+      matchUrl: matchUrl,
+    },
     transformResource: transformResource,
   };
 }

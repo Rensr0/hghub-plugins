@@ -3,7 +3,7 @@ layout: home
 
 hero:
   name: HGhub 片源插件
-  text: 一条链接 · 三个片源
+  text: 一条链接 · 多个片源
   tagline: 为 HGhub 提供好好看、多多追剧、101Movies、短剧网123、短剧大全与爱玉短剧六个片源，覆盖首页、分类、搜索与多线路播放。单文件开源，导入即可使用。
   image:
     src: /app-icon.svg
@@ -74,7 +74,7 @@ import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 
 [爱玉短剧](https://www.aiyushort.com)分真人剧、漫剧与 AI 剧三个频道，支持题材、年份与热度筛选，播放地址为签名 MP4 直链，起播快。
 
-三个插件均免费开源。安装 HGhub 后，将下方任一链接复制到导入框即可使用。
+多个插件均免费开源。安装 HGhub 后，将下方任一链接复制到导入框即可使用。
 
 ::: warning 跳转前请注意
 - 站点为第三方网站。跳转后请谨慎对待广告、弹窗及各类收费提示，谨防诈骗。
