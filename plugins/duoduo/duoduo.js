@@ -1,7 +1,7 @@
 export const meta = {
   id: 'duoduo',
   name: '多多追剧',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   description: '多多追剧影视源（duoduozhuiju.com）',
   homepage: 'https://duoduozhuiju.com/',
@@ -496,70 +496,172 @@ export default function create(hg) {
       throw fail('INVALID_ARGUMENT', '无效的播放参数');
     }
     const idx = Number(episodeId.slice(1));
-    let target = null;
-    let fromKey = '';
 
-    if (playlistId.indexOf('ext:') === 0) {
-      // 站外聚合源：decode_status 0 是直链，1/2 走解码
-      const agg = await fetchAggregate(mediaId, ctx);
-      for (const it of agg) {
-        const from = String((it && it.vod_play_from) || '').trim();
-        if (!from) continue;
-        const pid = 'ext:' + from;
-        if (playlistId !== pid && playlistId.indexOf(pid + '-') !== 0) continue;
-        const pairs = playPairs(it.vod_play_url);
-        if (idx >= 1 && idx <= pairs.length) {
-          target = pairs[idx - 1];
-          fromKey = from;
-          const st = Number(it.decode_status);
-          if (!(st === 1 || st === 2)) {
-            return finishStream(target.url);
-          }
-          break;
-        }
-      }
-      if (!target) throw fail('NOT_FOUND', '分集不存在');
-      return finishStream(await decodeUrl(target.url, fromKey, ctx));
-    }
+    // 组装全部线路：请求的排最前，其余按列表顺序，最多取 6 条候选
+    const body = await apiGetRaw('/api.php/web/vod/get_detail', { vod_id: mediaId }, ctx);
+    const row = body && typeof body === 'object' && body.code !== undefined ? body.data : body;
+    const first = Array.isArray(row) ? row[0] : row;
+    if (!first) throw fail('NOT_FOUND', '内容不存在');
+    const agg = await fetchAggregate(mediaId, ctx);
+    const players = Array.isArray(body && body.vodplayer) ? body.vodplayer : [];
+    const byFrom = {};
+    for (const p of players) if (p && p.from) byFrom[p.from] = p;
 
-    const data = await apiGet('/api.php/web/vod/get_detail', { vod_id: mediaId }, ctx);
-    const row = Array.isArray(data) ? data[0] : data;
-    if (!row) throw fail('NOT_FOUND', '内容不存在');
-    const froms = String(row.vod_play_from || '').split('$$$');
-    const urls = String(row.vod_play_url || '').split('$$$');
-    const k0 = froms.indexOf(playlistId);
-    let pairs = null;
-    if (k0 >= 0) {
-      pairs = playPairs(urls[k0]);
-      fromKey = playlistId;
-    } else {
-      for (let i = 0; i < froms.length; i++) {
-        const ps = playPairs(urls[i]);
-        if (idx >= 1 && idx <= ps.length) {
-          fromKey = froms[i].trim();
-          pairs = ps;
-          break;
-        }
+    const used = {};
+    const internal = [];
+    const external = [];
+    const froms = String(first.vod_play_from || '').split('$$$');
+    const urls = String(first.vod_play_url || '').split('$$$');
+    for (let i = 0; i < froms.length; i++) {
+      const key = froms[i].trim();
+      if (!key || used[key]) continue;
+      const pairs = playPairs(urls[i]);
+      if (pairs.length === 0) continue;
+      used[key] = true;
+      const p = byFrom[key] || {};
+      const label = [p.show || key, p.show && p.show !== key ? key : ''].filter(Boolean).join(' ');
+      internal.push({
+        id: key,
+        label: label || key,
+        sort: Number(p.sort || 0),
+        entries: pairs.map((ep) => ({ url: ep.url, from: key, needDecode: true })),
+      });
+    }
+    internal.sort((a, b) => b.sort - a.sort);
+    for (const it of agg) {
+      const from = String((it && it.vod_play_from) || '').trim();
+      if (!from) continue;
+      const pairs = playPairs(it.vod_play_url);
+      if (pairs.length === 0) continue;
+      let pid = 'ext:' + from;
+      let n = 2;
+      while (used[pid]) pid = 'ext:' + from + '-' + n++;
+      used[pid] = true;
+      const st = Number(it.decode_status);
+      external.push({
+        id: pid,
+        label: String(it.site_name || from).trim() || from,
+        sort: 0,
+        entries: pairs.map((ep) => ({ url: ep.url, from: from, needDecode: st === 1 || st === 2 })),
+      });
+    }
+    const lines = internal.concat(external);
+    const usable = lines.filter((l) => l.entries[idx - 1]);
+    if (usable.length === 0) throw fail('NOT_FOUND', '分集不存在');
+    const requested = playlistId ? usable.find((l) => l.id === playlistId) : null;
+    if (playlistId && !requested) throw fail('NOT_FOUND', '播放列表不存在');
+    const ordered = [];
+    if (requested) ordered.push(requested);
+    for (const l of usable) if (l !== requested) ordered.push(l);
+    const candidates = ordered.slice(0, 6);
+    const servers = candidates.map((c) => ({ id: c.id, label: c.label }));
+
+    const run = async (line) => {
+      const entry = line.entries[idx - 1];
+      let url = entry.url;
+      if (entry.needDecode) url = await decodeUrl(entry.url, entry.from, ctx);
+      if (!/^https?:\/\//i.test(url)) throw fail('CONTENT_LOCKED', '该线路暂无可用地址');
+      const alive = await probePlayable(url, ctx);
+      if (!alive) throw fail('UPSTREAM_ERROR', '该线路地址不可用');
+      return url;
+    };
+
+    // 先试请求的线路；失败后其余候选并发探测，谁先可用用谁
+    let winner = null;
+    try {
+      winner = { item: candidates[0], value: await run(candidates[0]) };
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+    }
+    if (!winner) {
+      if (candidates.length <= 1) throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      try {
+        winner = await firstSuccess(candidates.slice(1), run);
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+        throw fail('CONTENT_LOCKED', '所有线路均不可用');
       }
     }
-    if (!pairs || idx < 1 || idx > pairs.length) throw fail('NOT_FOUND', '分集不存在');
-    target = pairs[idx - 1];
-    return finishStream(await decodeUrl(target.url, fromKey, ctx));
+    return finishStream(winner.value, winner.item.id, servers);
   }
 
-  function finishStream(url) {
-    let format = 'hls';
-    if (/\.(mp4|flv|mkv|avi)(\?|$)/i.test(url) || /\/flv\//i.test(url)) format = 'progressive';
-    else if (/\.m3u8(\?|$)/i.test(url) || /m3u8/i.test(url)) format = 'hls';
+  // ---------- 首播选线：自动跳过不可播线路 ----------
+  function detectFormat(url) {
+    if (/\.(mp4|flv|mkv|avi)(\?|$)/i.test(url) || /\/flv\//i.test(url)) return 'progressive';
+    return 'hls';
+  }
+
+  // 轻量可达性检查：取一小段响应即可；响应体超限说明服务器有应答，视为可用
+  async function probePlayable(url, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: url,
+        method: 'GET',
+        headers: { 'User-Agent': UA, Referer: (await resolveOrigin()) + '/' },
+        responseType: 'bytes',
+        maxBytes: 256 * 1024,
+        timeoutMs: 5000,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      return res.ok;
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return !!(e && e.code === 'UPSTREAM_ERROR');
+    }
+  }
+
+  function firstSuccess(list, run) {
+    return new Promise((resolve, reject) => {
+      let left = list.length;
+      let settled = false;
+      let lastErr = null;
+      if (left === 0) {
+        reject(fail('CONTENT_LOCKED', '所有线路均不可用'));
+        return;
+      }
+      for (const item of list) {
+        Promise.resolve()
+          .then(() => run(item))
+          .then(
+            (value) => {
+              if (!settled) {
+                settled = true;
+                resolve({ item: item, value: value });
+              }
+            },
+            (err) => {
+              if (err && err.code === 'CANCELLED') {
+                if (!settled) {
+                  settled = true;
+                  reject(err);
+                }
+                return;
+              }
+              lastErr = err;
+              left--;
+              if (left === 0 && !settled) {
+                settled = true;
+                reject(lastErr || fail('CONTENT_LOCKED', '所有线路均不可用'));
+              }
+            }
+          );
+      }
+    });
+  }
+
+  function finishStream(url, serverId, servers) {
     return {
       streams: [
         {
           url: url,
           kind: 'media',
-          format: format,
+          format: detectFormat(url),
           headers: { Referer: syncCurrentOrigin() ? syncCurrentOrigin() + '/' : RELEASE + '/' },
+          serverId: serverId,
         },
       ],
+      servers: servers.slice(0, 20),
     };
   }
 

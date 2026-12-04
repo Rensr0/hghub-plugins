@@ -1,7 +1,7 @@
 export const meta = {
   id: 'hhkan',
   name: '好好看',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   description: '好好看影视源（hhkan0.com）',
   homepage: 'https://www.hhkan0.com/',
@@ -401,9 +401,11 @@ export default function create(hg) {
       const labelA = pickVisibleText(sourceItems[i].select('.source-item-label'));
       const labelB = pickVisibleText(sourceItems[i].select('.source-item-sublabel'));
       const playlist = { id: '', label: (labelA + ' ' + labelB).trim() || '线路' + (i + 1), episodes: [] };
+      let lineSeg = '';
       for (const ep of lists[i].select('a.episode-item')) {
         const ids = playHrefToIds(attrOf(ep, 'href'));
         if (!ids) continue;
+        if (!lineSeg) lineSeg = ids.playlistId;
         const span = ep.first('span');
         const epLabel = (span ? span.text() : ep.text()).trim();
         const idxAttr = parseInt(attrOf(ep, 'data-index'), 10);
@@ -415,11 +417,15 @@ export default function create(hg) {
         const num = parseEpisodeNumber(epLabel);
         if (num != null) episode.episodeNumber = num;
         playlist.episodes.push(episode);
-        // 播放地址第二段是线路类型，不同播放列表可能相同；用“类型.序号”保证 ID 唯一稳定。
-        if (!playlist.id) playlist.id = ids.playlistId + '.' + i;
       }
-      if (playlist.id && playlist.episodes.length) {
+      if (playlist.episodes.length) {
         if (playlist.episodes.length > 1) multiEpisodeLists++;
+        // 稳定 ID：线路类型段 + 该线最小分集的真实 play id。站点增删线路不会改变它
+        let minEp = playlist.episodes[0].id;
+        for (const ep of playlist.episodes) {
+          if (Number(ep.id) < Number(minEp)) minEp = ep.id;
+        }
+        playlist.id = lineSeg + '-' + minEp;
         detail.playlists.push(playlist);
       }
     }
@@ -436,9 +442,76 @@ export default function create(hg) {
   }
 
   function playlistUrlSegment(playlistId) {
-    // 形如 "9.3"：点前为播放页地址第二段（线路类型），点后为稳定序号。
-    const seg = String(playlistId).split('.')[0];
+    // 形如 "4-2118510"：点前为播放页地址第二段（线路类型），点后为该线最小分集的真实 play id。
+    // 用 play id 做锚点而不是列表序号——站点增删线路时序号会移位，play id 不变。
+    const seg = String(playlistId).split('-')[0];
     return NUM_ID.test(seg) ? seg : null;
+  }
+
+  // ---------- 首播选线：自动跳过不可播线路 ----------
+  function detectFormat(url, type) {
+    if (type.indexOf('mpegURL') >= 0 || /\.m3u8(\?|$)/i.test(url)) return 'hls';
+    if (type.indexOf('mp4') >= 0 || /\.(mp4|flv)(\?|$)/i.test(url)) return 'progressive';
+    return 'hls';
+  }
+
+  // 轻量可达性检查：取一小段响应即可；响应体超限说明服务器有应答，视为可用
+  async function probePlayable(url, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: url,
+        method: 'GET',
+        headers: { 'User-Agent': UA, Referer: (await resolveOrigin()) + '/' },
+        responseType: 'bytes',
+        maxBytes: 256 * 1024,
+        timeoutMs: 5000,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      return res.ok;
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return !!(e && e.code === 'UPSTREAM_ERROR');
+    }
+  }
+
+  function firstSuccess(list, run) {
+    return new Promise((resolve, reject) => {
+      let left = list.length;
+      let settled = false;
+      let lastErr = null;
+      if (left === 0) {
+        reject(fail('CONTENT_LOCKED', '所有线路均不可用'));
+        return;
+      }
+      for (const item of list) {
+        Promise.resolve()
+          .then(() => run(item))
+          .then(
+            (value) => {
+              if (!settled) {
+                settled = true;
+                resolve({ item: item, value: value });
+              }
+            },
+            (err) => {
+              if (err && err.code === 'CANCELLED') {
+                if (!settled) {
+                  settled = true;
+                  reject(err);
+                }
+                return;
+              }
+              lastErr = err;
+              left--;
+              if (left === 0 && !settled) {
+                settled = true;
+                reject(lastErr || fail('CONTENT_LOCKED', '所有线路均不可用'));
+              }
+            }
+          );
+      }
+    });
   }
 
   async function resolvePlayback(params, ctx) {
@@ -451,42 +524,96 @@ export default function create(hg) {
     if (playlistId && !playlistUrlSegment(playlistId)) {
       throw fail('INVALID_ARGUMENT', '无效的播放列表 ID');
     }
-    if (!playlistId) {
-      const detail = await getDetail({ id: mediaId }, ctx);
-      let found = null;
+    const detail = await getDetail({ id: mediaId }, ctx);
+    // 分集 id 是线路内独有的，先定位它在列表中的序号，再按同序号找各线路候选
+    let idx = 0;
+    if (playlistId) {
+      const pl = detail.playlists.find((p) => p.id === playlistId);
+      if (!pl) throw fail('NOT_FOUND', '播放列表不存在');
+      const ep = pl.episodes.find((e) => e.id === episodeId);
+      if (!ep) throw fail('NOT_FOUND', '分集不存在');
+      idx = ep.index;
+    } else {
       for (const pl of detail.playlists) {
-        for (const ep of pl.episodes) {
-          if (ep.id === episodeId) {
-            found = pl.id;
-            break;
-          }
+        const ep = pl.episodes.find((e) => e.id === episodeId);
+        if (ep) {
+          idx = ep.index;
+          playlistId = pl.id;
+          break;
         }
-        if (found) break;
       }
-      if (!found) throw fail('NOT_FOUND', '分集不存在');
-      playlistId = found;
+      if (!idx) throw fail('NOT_FOUND', '分集不存在');
     }
-    // reason 为 refresh 时同样直接重取，不返回缓存地址。
-    const res = await fetchHtml(
-      '/play/' + mediaId + '-' + playlistUrlSegment(playlistId) + '-' + episodeId + '.html',
-      ctx
-    );
-    const m = res.data.match(
-      /playSource\s*=\s*\{\s*src:\s*"([^"]*)"\s*,\s*type:\s*"([^"]*)"/
-    );
-    if (!m) throw fail('UPSTREAM_CHANGED', '播放页结构已变化');
-    const src = m[1];
-    const type = m[2];
-    if (!src) throw fail('CONTENT_LOCKED', '该播放线路仅供 APP 端观看，请切换其他线路');
-    let url = src;
-    if (url.indexOf('//') === 0) url = 'https:' + url;
-    if (!/^https?:\/\//i.test(url)) url = (await resolveOrigin()) + (url.charAt(0) === '/' ? url : '/' + url);
-    let format;
-    if (type.indexOf('mpegURL') >= 0 || /\.m3u8(\?|$)/i.test(url)) format = 'hls';
-    else if (type.indexOf('mp4') >= 0 || /\.mp4(\?|$)/i.test(url)) format = 'progressive';
-    else throw fail('UPSTREAM_CHANGED', '未知的播放格式：' + type);
+    const usable = detail.playlists.filter((pl) => pl.episodes.some((e) => e.index === idx));
+    const requested = playlistId ? usable.find((p) => p.id === playlistId) : null;
+    const ordered = [];
+    if (requested) ordered.push(requested);
+    for (const pl of usable) {
+      if (pl !== requested) ordered.push(pl);
+    }
+    const candidates = ordered.slice(0, 6).map((pl) => {
+      const ep = pl.episodes.find((e) => e.index === idx);
+      return {
+        id: pl.id,
+        label: pl.label,
+        seg: playlistUrlSegment(pl.id),
+        epId: ep.id,
+      };
+    });
+    const servers = candidates.map((c) => ({ id: c.id, label: c.label }));
+
+    const run = async (line) => {
+      // reason 为 refresh 时同样直接重取，不返回缓存地址
+      const res = await fetchHtml(
+        '/play/' + mediaId + '-' + line.seg + '-' + line.epId + '.html',
+        ctx
+      );
+      const m = res.data.match(
+        /playSource\s*=\s*\{\s*src:\s*"([^"]*)"\s*,\s*type:\s*"([^"]*)"/
+      );
+      if (!m) throw fail('UPSTREAM_ERROR', '该线路播放页结构异常');
+      const src = m[1];
+      const type = m[2];
+      if (!src) throw fail('CONTENT_LOCKED', '该播放线路仅供 APP 端观看');
+      let url = src;
+      if (url.indexOf('//') === 0) url = 'https:' + url;
+      if (!/^https?:\/\//i.test(url)) {
+        url = (await resolveOrigin()) + (url.charAt(0) === '/' ? url : '/' + url);
+      }
+      const alive = await probePlayable(url, ctx);
+      if (!alive) throw fail('UPSTREAM_ERROR', '该线路地址不可用');
+      return { url: url, format: detectFormat(url, type) };
+    };
+
+    // 先试请求的线路；失败后其余候选并发探测，谁先可用用谁
+    let winner = null;
+    try {
+      winner = { item: candidates[0], value: await run(candidates[0]) };
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+    }
+    if (!winner) {
+      if (candidates.length <= 1) throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      try {
+        winner = await firstSuccess(candidates.slice(1), run);
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+        throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      }
+    }
     return {
-      streams: [{ url: url, kind: 'media', format: format }],
+      streams: [
+        {
+          url: winner.value.url,
+          kind: 'media',
+          format: winner.value.format,
+          headers: {
+            Referer: syncCurrentOrigin() ? syncCurrentOrigin() + '/' : SITE + '/',
+          },
+          serverId: winner.item.id,
+        },
+      ],
+      servers: servers.slice(0, 20),
     };
   }
 

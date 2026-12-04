@@ -1,7 +1,7 @@
 export const meta = {
   id: '101movies',
   name: '101Movies',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   description: '101Movies 影视源（101movies.pages.dev）',
   homepage: 'https://101movies.pages.dev/',
@@ -265,6 +265,71 @@ export default function create(hg) {
     return detail;
   }
 
+  // ---------- 首播选线：自动跳过不可播线路 ----------
+  function detectFormat(url) {
+    if (/\.mp4(\?|$)/i.test(url)) return 'progressive';
+    return 'hls';
+  }
+
+  // 轻量可达性检查：取一小段响应即可；响应体超限说明服务器有应答，视为可用
+  async function probePlayable(url, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: url,
+        method: 'GET',
+        headers: { 'User-Agent': UA, Referer: (await resolveOrigin()) + '/' },
+        responseType: 'bytes',
+        maxBytes: 256 * 1024,
+        timeoutMs: 5000,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      return res.ok;
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return !!(e && e.code === 'UPSTREAM_ERROR');
+    }
+  }
+
+  function firstSuccess(list, run) {
+    return new Promise((resolve, reject) => {
+      let left = list.length;
+      let settled = false;
+      let lastErr = null;
+      if (left === 0) {
+        reject(fail('CONTENT_LOCKED', '所有线路均不可用'));
+        return;
+      }
+      for (const item of list) {
+        Promise.resolve()
+          .then(() => run(item))
+          .then(
+            (value) => {
+              if (!settled) {
+                settled = true;
+                resolve({ item: item, value: value });
+              }
+            },
+            (err) => {
+              if (err && err.code === 'CANCELLED') {
+                if (!settled) {
+                  settled = true;
+                  reject(err);
+                }
+                return;
+              }
+              lastErr = err;
+              left--;
+              if (left === 0 && !settled) {
+                settled = true;
+                reject(lastErr || fail('CONTENT_LOCKED', '所有线路均不可用'));
+              }
+            }
+          );
+      }
+    });
+  }
+
   async function resolvePlayback(params, ctx) {
     const parsed = parseMediaId((params && params.mediaId) || '');
     const episodeId = String((params && params.episodeId) || '');
@@ -276,32 +341,67 @@ export default function create(hg) {
     // 地址带时效，播放与刷新时都重新解析
     const sources = await resolveSources(parsed.type, parsed.tmdbId, ctx);
     if (sources.length === 0) throw fail('CONTENT_LOCKED', '未找到可用片源');
-    let source = null;
-    if (playlistId) {
-      source = sources.find((s) => String(s && s.sourceId) === playlistId) || null;
-    } else {
-      source = sources.find((s) => episodesFrom(s.episodes).length >= idx) || sources[0];
+
+    const lines = [];
+    const used = {};
+    for (const s of sources) {
+      const key = s && s.sourceId ? String(s.sourceId) : '';
+      if (!key || used[key]) continue;
+      const raw = (s.episodes || []).filter((ep) => ep && ep.url);
+      if (raw.length === 0) continue;
+      used[key] = true;
+      const quality = s.quality ? String(s.quality).trim() : '';
+      lines.push({
+        id: key,
+        label: quality ? String(s.sourceName || key) + ' · ' + quality : String(s.sourceName || key),
+        urls: raw.map((ep) => String(ep.url).trim()),
+      });
     }
-    if (!source) throw fail('NOT_FOUND', '播放列表不存在');
-    const episodes = episodesFrom(source.episodes);
-    if (idx < 1 || idx > episodes.length) throw fail('NOT_FOUND', '分集不存在');
-    // episodesFrom 去掉了空地址，按顺序取回原始地址
-    const rawList = (source.episodes || []).filter((ep) => ep && ep.url);
-    const target = rawList[idx - 1];
-    const url = target ? String(target.url).trim() : '';
-    if (!/^https?:\/\//i.test(url)) throw fail('CONTENT_LOCKED', '该分集暂无可用地址');
-    let format = 'hls';
-    if (/\.mp4(\?|$)/i.test(url)) format = 'progressive';
-    else if (/\.m3u8(\?|$)/i.test(url)) format = 'hls';
+    const usable = lines.filter((l) => l.urls[idx - 1]);
+    if (usable.length === 0) throw fail('NOT_FOUND', '分集不存在');
+    const requested = playlistId ? usable.find((l) => l.id === playlistId) : null;
+    if (playlistId && !requested) throw fail('NOT_FOUND', '播放列表不存在');
+    const ordered = [];
+    if (requested) ordered.push(requested);
+    for (const l of usable) if (l !== requested) ordered.push(l);
+    const candidates = ordered.slice(0, 6);
+    const servers = candidates.map((c) => ({ id: c.id, label: c.label }));
+
+    const run = async (line) => {
+      const url = line.urls[idx - 1];
+      if (!/^https?:\/\//i.test(url)) throw fail('CONTENT_LOCKED', '该分集暂无可用地址');
+      const alive = await probePlayable(url, ctx);
+      if (!alive) throw fail('UPSTREAM_ERROR', '该线路地址不可用');
+      return url;
+    };
+
+    // 先试请求的线路；失败后其余候选并发探测，谁先可用用谁
+    let winner = null;
+    try {
+      winner = { item: candidates[0], value: await run(candidates[0]) };
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+    }
+    if (!winner) {
+      if (candidates.length <= 1) throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      try {
+        winner = await firstSuccess(candidates.slice(1), run);
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+        throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      }
+    }
     return {
       streams: [
         {
-          url: url,
+          url: winner.value,
           kind: 'media',
-          format: format,
+          format: detectFormat(winner.value),
           headers: { Referer: (await resolveOrigin()) + '/' },
+          serverId: winner.item.id,
         },
       ],
+      servers: servers.slice(0, 20),
     };
   }
 
