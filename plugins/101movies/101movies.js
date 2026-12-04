@@ -1,7 +1,7 @@
 export const meta = {
   id: '101movies',
   name: '101Movies',
-  version: '1.1.1',
+  version: '1.1.2',
   protocol: 1,
   description: '101Movies 影视源（101movies.pages.dev）',
   homepage: 'https://101movies.pages.dev/',
@@ -184,8 +184,10 @@ export default function create(hg) {
       const name = ep.name ? String(ep.name).trim() : '';
       if (name) {
         episode.label = name;
-        const num = name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话期]/);
-        if (num) episode.episodeNumber = Number(num[1]);
+        episode.title = name;
+        // 只把「第N集/话」当集号；「第N期」（综艺分期）与日期串不猜造成集号
+        const num = name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话]/);
+        if (num && Number(num[1]) < 1e7) episode.episodeNumber = Number(num[1]);
       }
       episodes.push(episode);
     }

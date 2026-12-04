@@ -5,7 +5,7 @@
     {
       "id": "101movies",
       "name": "101Movies",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "description": "101Movies 影视源（101movies.pages.dev）",
       "url": "101movies.js"
     }

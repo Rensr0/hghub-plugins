@@ -1,7 +1,7 @@
 export const meta = {
   id: 'duoduo',
   name: '多多追剧',
-  version: '1.1.1',
+  version: '1.1.2',
   protocol: 1,
   description: '多多追剧影视源（duoduozhuiju.com）',
   homepage: 'https://duoduozhuiju.com/',
@@ -405,8 +405,10 @@ export default function create(hg) {
         const episode = { id: 'e' + (idx + 1), index: idx + 1 };
         if (ep.name) {
           episode.label = ep.name;
-          const num = ep.name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话期]/);
-          if (num) episode.episodeNumber = Number(num[1]);
+          episode.title = ep.name;
+          // 只把「第N集/话」当集号；「第N期」（综艺分期）与日期串不猜造成集号
+          const num = ep.name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话]/);
+          if (num && Number(num[1]) < 1e7) episode.episodeNumber = Number(num[1]);
         }
         return episode;
       });
@@ -461,8 +463,10 @@ export default function create(hg) {
         const episode = { id: 'e' + (idx + 1), index: idx + 1 };
         if (ep.name) {
           episode.label = ep.name;
-          const num = ep.name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话期]/);
-          if (num) episode.episodeNumber = Number(num[1]);
+          episode.title = ep.name;
+          // 只把「第N集/话」当集号；「第N期」（综艺分期）与日期串不猜造成集号
+          const num = ep.name.match(/第\s*(\d+(?:\.\d+)?)\s*[集话]/);
+          if (num && Number(num[1]) < 1e7) episode.episodeNumber = Number(num[1]);
         }
         return episode;
       });

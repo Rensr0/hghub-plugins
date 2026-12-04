@@ -1,7 +1,7 @@
 export const meta = {
   id: 'hhkan',
   name: '好好看',
-  version: '1.1.1',
+  version: '1.1.2',
   protocol: 1,
   description: '好好看影视源（hhkan0.com）',
   homepage: 'https://www.hhkan0.com/',
@@ -225,7 +225,10 @@ export default function create(hg) {
 
   function parseEpisodeNumber(label) {
     const m = String(label || '').match(/第\s*(\d+(?:\.\d+)?)\s*[集话]/);
-    return m ? Number(m[1]) : undefined;
+    if (!m) return undefined;
+    const n = Number(m[1]);
+    // 「第20260905集」这类 8 位日期串不是集号
+    return n < 1e7 ? n : undefined;
   }
 
   // 列表卡片：兼容节目列表（a.v-item）与搜索结果（a.search-result-item）。
@@ -413,7 +416,10 @@ export default function create(hg) {
           id: ids.episodeId,
           index: idxAttr >= 1 ? idxAttr : playlist.episodes.length + 1,
         };
-        if (epLabel) episode.label = epLabel;
+        if (epLabel) {
+          episode.label = epLabel;
+          episode.title = epLabel;
+        }
         const num = parseEpisodeNumber(epLabel);
         if (num != null) episode.episodeNumber = num;
         playlist.episodes.push(episode);
