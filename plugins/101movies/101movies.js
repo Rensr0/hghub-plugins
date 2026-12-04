@@ -1,7 +1,7 @@
 export const meta = {
   id: '101movies',
   name: '101Movies',
-  version: '1.1.2',
+  version: '1.1.3',
   protocol: 1,
   description: '101Movies 影视源（101movies.pages.dev）',
   homepage: 'https://101movies.pages.dev/',
@@ -29,7 +29,8 @@ export default function create(hg) {
   const V_SEARCH = '9';
   const V_DETAIL = '8';
   const V_RESOLVE = '15';
-  const MEDIA_RE = /^(movie|tv):(\d+)$/;
+  // ID 形如 movie:<tmdbId> / tv:<tmdbId>；series 为历史误发的 tv 别名（旧收藏/历史兼容）
+  const MEDIA_RE = /^(movie|tv|series):(\d+)$/;
   const EP_RE = /^e(\d+)$/;
 
   function fail(code, message) {
@@ -125,7 +126,7 @@ export default function create(hg) {
   function parseMediaId(id) {
     const m = String(id || '').match(MEDIA_RE);
     if (!m) return null;
-    return { type: m[1], tmdbId: m[2] };
+    return { type: m[1] === 'series' ? 'tv' : m[1], tmdbId: m[2] };
   }
 
   function img(path, size) {
@@ -156,13 +157,16 @@ export default function create(hg) {
     return isFinite(n) ? n : undefined;
   }
 
-  function itemFromResult(r) {
+  function itemFromResult(r, typeHint) {
     if (!r || r.id == null) return null;
     const title = pickTitle(r);
     if (!title) return null;
-    const type = mapType(r.media_type);
-    const id = (type || 'movie') + ':' + r.id;
-    const item = { id: id, title: title };
+    // ID 前缀必须是上游类型（movie/tv），详情路由与 resolve 都按它取数；
+    // 展示类型（series）只进 item.type，不能进 ID
+    let raw = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : typeHint;
+    if (raw !== 'movie' && raw !== 'tv') raw = 'movie';
+    const item = { id: raw + ':' + r.id, title: title };
+    const type = mapType(raw);
     if (type) item.type = type;
     const cover = img(r.poster_path, 'w500');
     if (cover) item.cover = cover;
@@ -416,13 +420,13 @@ export default function create(hg) {
     const sections = [];
     const movieRows = Array.isArray(movies) ? movies : movies.results || [];
     const tvRows = Array.isArray(tvs) ? tvs : tvs.results || [];
-    const movieItems = movieRows.map(itemFromResult).filter(Boolean);
-    const tvItems = tvRows.map(itemFromResult).filter(Boolean);
+    const movieItems = movieRows.map((r) => itemFromResult(r, 'movie')).filter(Boolean);
+    const tvItems = tvRows.map((r) => itemFromResult(r, 'tv')).filter(Boolean);
     if (movieItems.length > 0) {
       // 轮播用横版图
       const banner = [];
       for (const r of movieRows.slice(0, 8)) {
-        const it = itemFromResult(r);
+        const it = itemFromResult(r, 'movie');
         if (!it) continue;
         const bd = img(r.backdrop_path, 'w780');
         if (bd) it.backdrop = bd;
@@ -487,7 +491,7 @@ export default function create(hg) {
     const rows = Array.isArray(data) ? data : Array.isArray(data.results) ? data.results : [];
     const items = [];
     for (const r of rows) {
-      const it = itemFromResult(r);
+      const it = itemFromResult(r, categoryId);
       if (it) items.push(it);
     }
     // discover 实测不支持翻页，固定返回 20 条
