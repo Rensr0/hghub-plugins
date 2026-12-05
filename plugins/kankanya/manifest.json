@@ -1,0 +1,13 @@
+{
+  "name": "看看鸭插件",
+  "description": "看看鸭（kankanya.pro）",
+  "plugins": [
+    {
+      "id": "kankanya",
+      "name": "看看鸭",
+      "version": "1.0.0",
+      "description": "看看鸭影视源（kankanya.pro）",
+      "url": "kankanya.js"
+    }
+  ]
+}

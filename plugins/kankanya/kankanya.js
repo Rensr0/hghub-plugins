@@ -1,0 +1,460 @@
+/**
+ * 看看鸭（kankanya）HPP 源插件 —— 苹果 CMS 站点 + yaplay 取流。
+ *
+ * 站点形态（kankanya.pro 等镜像，站名蛋蛋鸭/看看鸭）：
+ *   - 列表：/show/{类型}-{地区}-{排序}-{题材}-{演员}-{首字母}-{语言}-{?}-{页码}---{?}.html（虚线为筛选槽位）
+ *   - 搜索：/search/-------------.html?wd=<词>&page=<N>
+ *   - 详情：/detail/<id>.html（多线路，播放链接 /play/<id>-<线路>-<集>.html）
+ *   - 取流：播放页 `player_aaaa` 内嵌 vid → POST /yaplay/api.php → {url, type, urlmode}
+ *     urlmode=1 → Decode1（atob → 与 md5("test") 逐字异或 → atob → 两置换表映射 A[B.indexOf(ch)]）
+ *     urlmode=2 → Decode2（atob → 每 3 字取 1 字符经固定表 (idx+59)%62 映射）
+ *   - 发布页 kankanya.vip 列「最新地址」，域名轮换时由 endpoints 刷新
+ *
+ * 入口人机验证：自动 JS 挑战（页面计算 value/token 后 POST robot.php，会话盖章于 PHPSESSID），
+ * 无人工输入；WebView 打开一次即可过门，会话按插件+域名归宿主管理。不去逆向挑战算法。
+ * CDN 对带 Referer 的请求一律 403：meta.defaultHeaders 只留 User-Agent，媒体流不附加任何头。
+ */
+export const meta = {
+  id: 'kankanya',
+  name: '看看鸭',
+  version: '1.0.0',
+  protocol: 1,
+  description: '看看鸭影视源（kankanya.pro）',
+  homepage: 'https://www.kankanya.vip/',
+  defaultHeaders: {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  },
+  timeouts: { read: 30, playback: 60 },
+  linkDomains: ['kankanya.vip', 'kankanya.pro', 'kankanya.fun', 'kankanya.me', 'kankanya.tv', 'kankanya.la', 'kankanya.art'],
+};
+
+export default function create(hg) {
+  const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  const PUBLISH = 'https://www.kankanya.vip/';
+  // 静态备选线路（发布页不可达时兜底）；id 用域名，刷新时以发布页为准合并
+  const LINES = [
+    { id: 'kankanya.pro', label: 'kankanya.pro（推荐）', url: 'https://www.kankanya.pro' },
+    { id: 'kankanya.fun', label: 'kankanya.fun', url: 'https://www.kankanya.fun' },
+    { id: 'kankanya.me', label: 'kankanya.me', url: 'https://www.kankanya.me' },
+    { id: 'kankanya.tv', label: 'kankanya.tv', url: 'https://www.kankanya.tv' },
+    { id: 'kankanya.la', label: 'kankanya.la', url: 'https://www.kankanya.la' },
+    { id: 'kankanya.art', label: 'kankanya.art', url: 'https://www.kankanya.art' },
+  ];
+  const DECODE2_KEY = 'PXhw7UT1B0a9kQDKZsjIASmOezxYG4CHo5Jyfg2b8FLpEvRr3WtVnlqMidu6cN';
+
+  function fail(code, message) {
+    return new hg.PluginError(code, message);
+  }
+
+  // ---------- 网络 ----------
+  function isGated(html) {
+    return typeof html === 'string' && (html.indexOf('robot.php') >= 0 || /<title>\s*人机验证/.test(html));
+  }
+
+  async function getHtml(path, ctx) {
+    const res = await hg.http.fetch({
+      url: hg.endpoint.url(path),
+      method: 'GET',
+      headers: { 'User-Agent': UA, Referer: hg.endpoint.url('/') },
+      responseType: 'text',
+      timeoutMs: 20000,
+      maxBytes: 8 * 1024 * 1024,
+      retry: 1,
+      signal: ctx && ctx.signal,
+    });
+    if (res.status >= 400) throw fail('UPSTREAM_ERROR', '来源返回错误（' + res.status + '）');
+    const html = String(res.data || '');
+    if (isGated(html)) throw fail('AUTH_REQUIRED', '需要通过人机验证');
+    return html;
+  }
+
+  async function postForm(path, form, ctx) {
+    const res = await hg.http.fetch({
+      url: hg.endpoint.url(path),
+      method: 'POST',
+      headers: { 'User-Agent': UA, Referer: hg.endpoint.url('/'), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: { form: form },
+      responseType: 'text',
+      timeoutMs: 20000,
+      maxBytes: 2 * 1024 * 1024,
+      retry: 0,
+      signal: ctx && ctx.signal,
+    });
+    if (res.status >= 400) throw fail('UPSTREAM_ERROR', '来源返回错误（' + res.status + '）');
+    return String(res.data || '');
+  }
+
+  // ---------- 取流解码（yaplay api.php 的 urlmode 两套） ----------
+  function decode2(s) {
+    const raw = hg.codec.base64Decode(String(s || ''));
+    let out = '';
+    for (let i = 1; i < raw.length; i += 3) {
+      const ch = String.fromCharCode(raw[i]);
+      const idx = DECODE2_KEY.indexOf(ch);
+      if (idx === -1) out += ch;
+      else {
+        const t = (idx + 0x3b) % 0x3e;
+        out += t < DECODE2_KEY.length ? DECODE2_KEY.charAt(t) : ch;
+      }
+    }
+    return out;
+  }
+
+  function decode1(s) {
+    const raw = hg.codec.base64Decode(String(s || ''));
+    const key = hg.codec.hexEncode(hg.crypto.digest('md5', 'test'));
+    const x = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) x[i] = raw[i] ^ key.charCodeAt(i % key.length);
+    const three = hg.codec.utf8Decode(hg.codec.base64Decode(hg.codec.utf8Decode(x))).split('/');
+    if (three.length < 3) return null;
+    const A = JSON.parse(hg.codec.utf8Decode(hg.codec.base64Decode(three[0])));
+    const B = JSON.parse(hg.codec.utf8Decode(hg.codec.base64Decode(three[1])));
+    const C = hg.codec.utf8Decode(hg.codec.base64Decode(three.slice(2).join('/')));
+    let out = '';
+    for (let i = 0; i < C.length; i++) {
+      const ch = C.charAt(i);
+      const j = B.indexOf(ch);
+      out += j >= 0 && j < A.length ? A[j] : ch;
+    }
+    return out;
+  }
+
+  function decodeUrl(urlmode, s) {
+    const mode = Number(urlmode) || 0;
+    if (mode === 2) return decode2(s);
+    if (mode === 1) return decode1(s) || '';
+    return String(s || '');
+  }
+
+  // ---------- 解析 ----------
+  function unescapeHtml(s) {
+    return String(s || '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/[\u200b-\u200d\ufeff]/g, '')
+      .trim();
+  }
+
+  function parseCards(html) {
+    const items = [];
+    const seen = {};
+    const chunks = String(html).split('<a href="/detail/');
+    for (let i = 1; i < chunks.length; i++) {
+      const c = chunks[i];
+      const idm = c.match(/^(\d+)\.html"/);
+      if (!idm) continue;
+      const id = idm[1];
+      if (seen[id]) continue;
+      seen[id] = 1;
+      const tm = c.match(/title="([^"]*)"/);
+      const nm = c.match(/module-item-note">([^<]*)</);
+      const im = c.match(/data-original="([^"]+)"/) || c.match(/src="(https:[^"]+)"/);
+      items.push({
+        id: id,
+        title: unescapeHtml(tm ? tm[1] : ''),
+        cover: im ? im[1] : undefined,
+        status: nm && /全|完|正片/.test(nm[1]) ? 'finished' : nm && /更新|连载/.test(nm[1]) ? 'ongoing' : undefined,
+      });
+    }
+    return items;
+  }
+
+  function extractPlayer(html) {
+    const mark = String(html).indexOf('player_aaaa');
+    if (mark < 0) return null;
+    const start = String(html).indexOf('{', mark);
+    if (start < 0) return null;
+    let depth = 0;
+    let end = -1;
+    for (let k = start; k < html.length; k++) {
+      const ch = html.charAt(k);
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          end = k + 1;
+          break;
+        }
+      }
+    }
+    if (end < 0) return null;
+    try {
+      return JSON.parse(String(html).slice(start, end));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 播放页 vid：player_aaaa.encrypt 为 maccms 层编码（0 明文 / 1 base64 / 2 base64 反转）
+  function decodeVid(cfg) {
+    let vid = String((cfg && cfg.url) || '');
+    const enc = Number((cfg && cfg.encrypt) || 0);
+    if (enc === 1) {
+      try {
+        vid = hg.codec.utf8Decode(hg.codec.base64Decode(vid));
+      } catch (e) {}
+    } else if (enc === 2) {
+      try {
+        vid = hg.codec.utf8Decode(hg.codec.base64Decode(vid.split('').reverse().join('')));
+      } catch (e) {}
+    }
+    return vid;
+  }
+
+  function parsePlayGroups(html, mediaId) {
+    const re = new RegExp('/play/' + mediaId + '-(\\d+)-(\\d+)\\.html', 'g');
+    const bySrc = {};
+    let m;
+    while ((m = re.exec(String(html))) !== null) {
+      const src = m[1];
+      const ep = m[2];
+      if (!bySrc[src]) bySrc[src] = [];
+      if (bySrc[src].indexOf(ep) < 0) bySrc[src].push(ep);
+    }
+    return bySrc;
+  }
+
+  function epSort(a, b) {
+    return Number(a) - Number(b);
+  }
+
+  function stripTags(s) {
+    return unescapeHtml(String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '));
+  }
+
+  // ---------- 列表页 URL（show 路由槽位：0=类型 1=地区 2=排序 3=题材 5=首字母 8=页码） ----------
+  function showPath(typeId, page, sort) {
+    const slots = ['', '', '', '', '', '', '', '', '', '', '', ''];
+    slots[0] = String(typeId || '');
+    slots[2] = sort ? String(sort) : '';
+    slots[8] = String(page || 1);
+    return '/show/' + slots.join('-') + '.html';
+  }
+
+  function pageItems(html) {
+    return parseCards(html);
+  }
+
+  function makePage(items, page, html) {
+    const more = /下一页|下页/.test(String(html || ''));
+    return {
+      items: items,
+      next: items.length > 0 && more ? String(page + 1) : null,
+    };
+  }
+
+  // ---------- 能力 ----------
+  async function getSections(_params, ctx) {
+    const sections = [];
+    const fresh = parseCards(await getHtml('/label/new.html', ctx));
+    if (fresh.length > 0) sections.push({ id: 'new', title: '今日更新', layout: 'grid', imageAspect: 'portrait', items: fresh.slice(0, 24), more: true });
+    const hot = parseCards(await getHtml('/label/hot.html', ctx));
+    if (hot.length > 0) sections.push({ id: 'hot', title: '热榜', layout: 'grid', imageAspect: 'portrait', items: hot.slice(0, 24), more: true });
+    return { items: sections, next: null };
+  }
+
+  function getCategories() {
+    return [
+      { id: '1', label: '电影', sorts: [{ id: 'time', label: '最新' }, { id: 'hits', label: '热门' }, { id: 'score', label: '评分' }] },
+      { id: '2', label: '剧集', sorts: [{ id: 'time', label: '最新' }, { id: 'hits', label: '热门' }, { id: 'score', label: '评分' }] },
+      { id: '3', label: '综艺', sorts: [{ id: 'time', label: '最新' }, { id: 'hits', label: '热门' }, { id: 'score', label: '评分' }] },
+      { id: '4', label: '动漫', sorts: [{ id: 'time', label: '最新' }, { id: 'hits', label: '热门' }, { id: 'score', label: '评分' }] },
+    ];
+  }
+
+  async function listCategory(params, ctx) {
+    const cid = String((params && params.categoryId) || '2');
+    if (!/^[1-4]$/.test(cid)) throw fail('INVALID_ARGUMENT', '无效的分类');
+    const page = Math.max(1, parseInt(String((params && params.cursor) || '1'), 10) || 1);
+    const sort = params && params.sort ? String(params.sort) : '';
+    const html = await getHtml(showPath(cid, page, sort), ctx);
+    return makePage(pageItems(html), page, html);
+  }
+
+  async function search(params, ctx) {
+    const q = String((params && params.query) || '').trim();
+    if (!q) throw fail('INVALID_ARGUMENT', '搜索词不能为空');
+    const page = Math.max(1, parseInt(String((params && params.cursor) || '1'), 10) || 1);
+    const path = '/search/-------------.html?wd=' + encodeURIComponent(q) + (page > 1 ? '&page=' + page : '');
+    const html = await getHtml(path, ctx);
+    return makePage(pageItems(html), page, html);
+  }
+
+  async function getDetail(params, ctx) {
+    const id = String((params && params.id) || '');
+    if (!/^\d+$/.test(id)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
+    const html = await getHtml('/detail/' + id + '.html', ctx);
+    const hm = html.match(/<h1[^>]*>([^<]*)<\/h1>/);
+    const om = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/) || html.match(/(https:\/\/img\.doubanic\.com\/[^"']+)/);
+    let desc = '';
+    const dds = [...String(html).matchAll(/<dd[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => stripTags(m[1]));
+    for (const d of dds) if (d.length > desc.length) desc = d;
+    const bySrc = parsePlayGroups(html, id);
+    const srcIds = Object.keys(bySrc).sort(function (a, b) {
+      return Number(a) - Number(b);
+    });
+    const playlists = [];
+    for (const src of srcIds) {
+      const eps = bySrc[src].slice().sort(epSort).map(function (ep, i) {
+        return { id: src + '-' + ep, index: i + 1, episodeNumber: Number(ep), label: '第' + Number(ep) + '集' };
+      });
+      playlists.push({ id: src, label: '线路' + src, kind: 'main', episodes: eps });
+    }
+    if (playlists.length === 0) throw fail('NOT_FOUND', '未找到可播放线路');
+    return {
+      id: id,
+      title: unescapeHtml(hm ? hm[1] : ''),
+      cover: om ? om[1] : undefined,
+      description: desc || undefined,
+      playlists: playlists,
+    };
+  }
+
+  async function resolvePlayback(params, ctx) {
+    const mediaId = String((params && params.mediaId) || '');
+    const episodeId = String((params && params.episodeId) || '');
+    if (!/^\d+$/.test(mediaId)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
+    const em = episodeId.match(/^(\d+)-(\d+)$/);
+    if (!em) throw fail('INVALID_ARGUMENT', '无效的分集参数');
+    const playPath = '/play/' + mediaId + '-' + em[1] + '-' + em[2] + '.html';
+    const html = await getHtml(playPath, ctx);
+    const cfg = extractPlayer(html);
+    const vid = decodeVid(cfg);
+    if (!vid) throw fail('UPSTREAM_CHANGED', '未解析到播放凭据');
+    const raw = await postForm('/yaplay/api.php', { vid: vid }, ctx);
+    const jstart = raw.indexOf('{');
+    if (jstart < 0) throw fail('UPSTREAM_CHANGED', '取流响应异常');
+    let data;
+    try {
+      const j = JSON.parse(raw.slice(jstart));
+      if (Number(j.code) !== 200 || !j.data) throw fail('UPSTREAM_ERROR', '取流失败：' + String(j.message || j.code));
+      data = j.data;
+    } catch (e) {
+      if (e && e.code) throw e;
+      throw fail('UPSTREAM_CHANGED', '取流响应解析失败');
+    }
+    const url = decodeUrl(data.urlmode, data.url);
+    if (!/^https?:\/\//.test(url)) throw fail('UPSTREAM_CHANGED', '解码结果不是有效地址');
+    const type = String(data.type || '').toLowerCase();
+    const isHls = type === 'hls' || type === 'm3u8' || /\.m3u8(\?|$)/i.test(url);
+    return {
+      streams: [
+        {
+          url: url,
+          kind: 'media',
+          format: isHls ? 'hls' : 'progressive',
+          // 签名 CDN（byteimg/tiktokcdn 等）不挑 Referer；流不附加任何头
+        },
+      ],
+      expiresAt: Date.now() + 30 * 60 * 1000,
+    };
+  }
+
+  function matchUrl(params) {
+    const url = String((params && params.url) || '');
+    let m = url.match(/\/play\/(\d+)-(\d+)-(\d+)\.html/);
+    if (m) return { mediaId: m[1], episodeId: m[2] + '-' + m[3] };
+    m = url.match(/\/detail\/(\d+)\.html/);
+    if (m) return { mediaId: m[1] };
+    return null;
+  }
+
+  // ---------- 站点线路（发布页发现 + 静态备选） ----------
+  async function listEndpoints(_params, ctx) {
+    const items = [];
+    const seen = {};
+    for (const line of LINES) {
+      seen[line.id] = 1;
+      items.push({ id: line.id, label: line.label, url: line.url });
+    }
+    try {
+      // 发布页可能同样有人机验证：拿不到就退回静态备选，不阻塞
+      const res = await hg.http.fetch({
+        url: PUBLISH,
+        method: 'GET',
+        headers: { 'User-Agent': UA },
+        responseType: 'text',
+        timeoutMs: 15000,
+        maxBytes: 1024 * 1024,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      const html = String(res.data || '');
+      const found = {};
+      const re = /https:\/\/(www\.)?(kankanya\.[a-z]+)\/?/g;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const host = m[2];
+        if (seen[host] || found[host]) continue;
+        found[host] = 1;
+        items.push({ id: host, label: host + '（发布页）', url: 'https://' + host });
+      }
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+    }
+    return { items: items };
+  }
+
+  // ---------- 人机验证（WebView 过门；会话 Cookie 归宿主管理） ----------
+  function gateProbeHtml(html) {
+    return isGated(html);
+  }
+
+  async function authGetProfile(_params, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: hg.endpoint.url('/'),
+        method: 'GET',
+        headers: { 'User-Agent': UA },
+        responseType: 'text',
+        timeoutMs: 15000,
+        maxBytes: 1024 * 1024,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      const html = String(res.data || '');
+      if (isGated(html)) return null;
+      return { id: 'verified', name: '已通过人机验证' };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function authGetMethods() {
+    if (!(hg.env.features || []).includes('webview')) return { methods: [] };
+    return {
+      methods: [{ id: 'gate', label: '通过人机验证', description: '打开验证页自动放行后关闭窗口即可' }],
+    };
+  }
+
+  async function authSubmit(params, ctx) {
+    const methodId = String((params && params.methodId) || '');
+    if (methodId !== 'gate') throw fail('INVALID_ARGUMENT', '未知的验证方式');
+    if (!(hg.env.features || []).includes('webview')) throw fail('UNSUPPORTED', '当前环境不支持 WebView');
+    await hg.webview.open({
+      url: hg.endpoint.url('/'),
+      title: '人机验证',
+      doneWhen: { cookieNames: ['PHPSESSID'] },
+      timeoutSec: 120,
+    });
+    return { status: 'ok', user: { id: 'verified', name: '已通过人机验证' } };
+  }
+
+  async function authLogout(_params, _ctx) {
+    await hg.cookies.clear();
+  }
+
+  return {
+    home: { getSections: getSections },
+    catalog: { getCategories: getCategories, list: listCategory },
+    search: { search: search },
+    media: { getDetail: getDetail, resolvePlayback: resolvePlayback, matchUrl: matchUrl },
+    endpoints: { list: listEndpoints },
+    auth: { getMethods: authGetMethods, submit: authSubmit, getProfile: authGetProfile, logout: authLogout },
+  };
+}

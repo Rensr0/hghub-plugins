@@ -43,6 +43,13 @@
       "version": "1.2.3",
       "description": "爱玉短剧影视源（aiyushort.com）",
       "url": "plugins/aiyushort/aiyushort.js"
+    },
+    {
+      "id": "kankanya",
+      "name": "看看鸭",
+      "version": "1.0.0",
+      "description": "看看鸭影视源（kankanya.pro）",
+      "url": "plugins/kankanya/kankanya.js"
     }
   ]
 }

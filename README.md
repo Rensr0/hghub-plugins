@@ -2,7 +2,7 @@
 
 > **仅供个人测试与学习研究使用。** 禁止在任何场景下传播、宣传、分享、复制，不得提供相关下载链接或传播服务；详见文末[免责声明与使用须知](#免责声明与使用须知)。
 
-HGhub 的第三方片源插件合集：六个单文件片源插件，覆盖首页、分类、搜索与多线路播放，另附一个 VitePress 介绍页。合集清单支持 URL 一次导入全部插件，也可按需单独导入。
+HGhub 的第三方片源插件合集：七个单文件片源插件，覆盖首页、分类、搜索与多线路播放，另附一个 VitePress 介绍页。合集清单支持 URL 一次导入全部插件，也可按需单独导入。
 
 ## 插件列表
 
@@ -14,6 +14,7 @@ HGhub 的第三方片源插件合集：六个单文件片源插件，覆盖首�
 | 短剧网123 | [djw123.com](https://www.djw123.com) | 免费短剧专站，全集与分集版并存，多线路切换 |
 | 短剧大全 | [djdq.org](https://djdq.org) | 万余部短剧聚合，分集线与合集线并存 |
 | 爱玉短剧 | [aiyushort.com](https://www.aiyushort.com) | 真人剧、漫剧、AI 剧分类齐全，签名地址起播快 |
+| 看看鸭 | [kankanya.pro](https://www.kankanya.pro)（[发布页](https://www.kankanya.vip)） | 电影、剧集、综艺、动漫聚合，多线路切换，镜像域名可由发布页刷新 |
 
 ## 快速开始
 
@@ -42,8 +43,9 @@ hghub-plugins/
 │   ├── 101movies/           # 101Movies
 │   ├── djw123/              # 短剧网123
 │   ├── djdq/                # 短剧大全
-│   └── aiyushort/           # 爱玉短剧
-│       ├── aiyushort.js     # 插件本体
+│   ├── aiyushort/           # 爱玉短剧
+│   └── kankanya/            # 看看鸭
+│       ├── kankanya.js      # 插件本体
 │       └── manifest.json    # 单插件清单
 └── site/                    # 介绍页（VitePress）
 ```

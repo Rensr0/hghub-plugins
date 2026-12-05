@@ -4,7 +4,7 @@ layout: home
 hero:
   name: HGhub 片源插件
   text: 一条链接 · 多个片源
-  tagline: 为 HGhub 提供好好看、多多追剧、101Movies、短剧网123、短剧大全与爱玉短剧六个片源，覆盖首页、分类、搜索与多线路播放。单文件开源，导入即可使用。
+  tagline: 为 HGhub 提供好好看、多多追剧、101Movies、短剧网123、短剧大全、爱玉短剧与看看鸭七个片源，覆盖首页、分类、搜索与多线路播放。单文件开源，导入即可使用。
   image:
     src: /app-icon.svg
     alt: HGhub
@@ -48,6 +48,11 @@ features:
     details: 真人剧、漫剧、AI 剧分类齐全，签名 MP4 直链起播。
     link: https://www.aiyushort.com/
     linkText: 访问站点
+  - icon: 🦆
+    title: 看看鸭
+    details: 电影、剧集、综艺、动漫聚合，多线路切换，域名以发布页为准。
+    link: https://www.kankanya.pro/
+    linkText: 访问站点
   - icon: 🧩
     title: 单文件零依赖
     details: 单个 js 文件即为完整插件，无需安装依赖或构建。修改后以相同 ID 重新导入即可生效。
@@ -64,7 +69,7 @@ import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 本页与所介绍的插件**仅供个人测试与学习研究使用**。**禁止在任何场景下传播、宣传、分享、复制**本页及插件内容与通过本插件获取的相关资源，不得提供相关下载链接或传播服务；本条亦适用于上述内容的镜像、转发与二次分发，以及与相关安装包、更新包、合集包捆绑的任何载体。若不符合本条要求，请停止获取、传播并退出使用。完整条款见页尾[免责声明](#免责声明)。
 :::
 
-## 六个插件，六种片源
+## 七个插件，七种片源
 
 [好好看](https://www.hhkan0.com)是一个影视站点，收录电影、电视剧、综艺与动漫，支持按片名搜索。
 
@@ -77,6 +82,8 @@ import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 [短剧大全](https://djdq.org)收录万余部短剧，按最新/完结/榜单/题材分类。同一集常见多条线路：分集线边界准确、合集线整部一条，插件按线路建列表，首播自动探测可用线路。
 
 [爱玉短剧](https://www.aiyushort.com)分真人剧、漫剧与 AI 剧三个频道，支持题材、年份与热度筛选，播放地址为签名 MP4 直链，起播快。
+
+[看看鸭](https://www.kankanya.pro)分电影、剧集、综艺与动漫四个分类，同一部剧提供多条线路供切换。镜像域名会不定期更换，可从[发布页](https://www.kankanya.vip)获取最新地址；首次访问会有一道人机验证，打开后自动放行。
 
 多个插件均免费开源。安装 HGhub 后，将下方任一链接复制到导入框即可使用。
 
