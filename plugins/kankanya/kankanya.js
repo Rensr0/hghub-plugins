@@ -5,7 +5,7 @@
  *   - 列表：/show/{类型}-{地区}-{排序}-{题材}-{演员}-{首字母}-{语言}-{?}-{页码}---{?}.html（虚线为筛选槽位）
  *   - 搜索：/search/-------------.html?wd=<词>&page=<N>
  *   - 详情：/detail/<id>.html（多线路，播放链接 /play/<id>-<线路>-<集>.html）
- *   - 取流：播放页 `player_aaaa` 内嵌 vid → POST /yaplay/api.php → {url, type, urlmode}
+ *   - 取流：播放页 `player_aaaa` 内嵌 vid → POST 取流接口（各镜像不同，由 playerconfig.js 发现）→ {url, type, urlmode}
  *     urlmode=1 → Decode1（atob → 与 md5("test") 逐字异或 → atob → 两置换表映射 A[B.indexOf(ch)]）
  *     urlmode=2 → Decode2（atob → 每 3 字取 1 字符经固定表 (idx+59)%62 映射）
  *   - 发布页 kankanya.vip 列「最新地址」，域名轮换时由 endpoints 刷新
@@ -17,7 +17,7 @@
 export const meta = {
   id: 'kankanya',
   name: '看看鸭',
-  version: '1.0.3',
+  version: '1.0.4',
   protocol: 1,
   description: '看看鸭影视源（kankanya.pro）',
   homepage: 'https://www.kankanya.vip/',
@@ -86,7 +86,60 @@ export default function create(hg) {
     return String(res.data || '');
   }
 
-  // ---------- 取流解码（yaplay api.php 的 urlmode 两套） ----------
+  // ---------- 取流解码（yaplay/kkyplayer api 的 urlmode 两套） ----------
+  // 取流接口各镜像不同：.pro 是 /yaplay/api.php，.me/.fun/.tv/.la/.art 是 /kkyplayer/api.php。
+  // playerconfig.js 不过门，parse 字段形如 /yaplay/index.php?vid=，换成 api.php 即 POST 端点。
+  const PLAY_API_FALLBACKS = ['/yaplay/api.php', '/kkyplayer/api.php'];
+  const playApiByOrigin = {};
+
+  async function discoverPlayApi(ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: hg.endpoint.url('/static/js/playerconfig.js'),
+        method: 'GET',
+        headers: { 'User-Agent': UA },
+        responseType: 'text',
+        timeoutMs: 15000,
+        maxBytes: 256 * 1024,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      const text = String(res.data || '');
+      const m = text.match(/"parse"\s*:\s*"([^"]+)"/);
+      if (m) {
+        const p = String(m[1]).split('\\').join('/');
+        const api = p.replace(/index\.php[\s\S]*$/, 'api.php');
+        if (/^\/[A-Za-z0-9_-]+\/api\.php$/.test(api)) return api;
+      }
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+    }
+    return null;
+  }
+
+  async function postPlayApi(form, ctx) {
+    const origin = hg.endpoint.url('/');
+    const candidates = [];
+    if (playApiByOrigin[origin]) candidates.push(playApiByOrigin[origin]);
+    const discovered = await discoverPlayApi(ctx);
+    if (discovered && candidates.indexOf(discovered) < 0) candidates.push(discovered);
+    for (const p of PLAY_API_FALLBACKS) {
+      if (candidates.indexOf(p) < 0) candidates.push(p);
+    }
+    let lastErr = null;
+    for (const path of candidates) {
+      try {
+        const raw = await postForm(path, form, ctx);
+        playApiByOrigin[origin] = path;
+        return raw;
+      } catch (e) {
+        if (e && (e.code === 'CANCELLED' || e.code === 'AUTH_REQUIRED')) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr || fail('UPSTREAM_CHANGED', '取流接口不可用');
+  }
+
   function decode2(s) {
     const raw = hg.codec.base64Decode(String(s || ''));
     let out = '';
@@ -466,7 +519,7 @@ export default function create(hg) {
     const cfg = extractPlayer(html);
     const vid = decodeVid(cfg);
     if (!vid) throw fail('UPSTREAM_CHANGED', '未解析到播放凭据');
-    const raw = await postForm('/yaplay/api.php', { vid: vid }, ctx);
+    const raw = await postPlayApi({ vid: vid }, ctx);
     const jstart = raw.indexOf('{');
     if (jstart < 0) throw fail('UPSTREAM_CHANGED', '取流响应异常');
     let data;
@@ -573,7 +626,8 @@ export default function create(hg) {
           return Number(a) - Number(b);
         });
     } catch (e) {
-      if (e && e.code === 'CANCELLED') throw e;
+      // 验证门/取消/参数错误必须原样抛，不要吞成「线路不可用」
+      if (e && (e.code === 'CANCELLED' || e.code === 'AUTH_REQUIRED' || e.code === 'INVALID_ARGUMENT')) throw e;
       prefer = null;
       // 请求线路失败时不知道兄弟线路，按 1..6 兜底候选
       siblingSrcs = ['1', '2', '3', '4', '5', '6'].filter(function (s) {
@@ -600,7 +654,7 @@ export default function create(hg) {
       try {
         winner = { item: preferSrc, value: await run(preferSrc) };
       } catch (e) {
-        if (e && e.code === 'CANCELLED') throw e;
+        if (e && (e.code === 'CANCELLED' || e.code === 'AUTH_REQUIRED')) throw e;
       }
     }
     if (!winner) {
@@ -609,7 +663,9 @@ export default function create(hg) {
       try {
         winner = await firstSuccess(rest, run);
       } catch (e) {
-        if (e && e.code === 'CANCELLED') throw e;
+        if (e && (e.code === 'CANCELLED' || e.code === 'AUTH_REQUIRED')) throw e;
+        // 全部候选失败：优先透传最有信息量的那条错误
+        if (e && e.code === 'UPSTREAM_CHANGED') throw e;
         throw fail('CONTENT_LOCKED', '所有线路均不可用');
       }
     }
