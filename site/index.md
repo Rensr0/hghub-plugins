@@ -83,7 +83,7 @@ import ImportLinks from './.vitepress/theme/components/ImportLinks.vue'
 
 [爱玉短剧](https://www.aiyushort.com)分真人剧、漫剧与 AI 剧三个频道，支持题材、年份与热度筛选，播放地址为签名 MP4 直链，起播快。
 
-[看看鸭](https://www.kankanya.pro)分电影、剧集、综艺与动漫四个分类，同一部剧提供多条线路供切换。镜像域名会不定期更换，可从[发布页](https://www.kankanya.vip)获取最新地址；首次访问会有一道人机验证，打开后自动放行。
+[看看鸭](https://www.kankanya.pro)分电影、剧集、综艺与动漫四个分类，同一部剧提供多条线路供切换，详情页带简介、导演编剧主演与年份标签。镜像域名会不定期更换，可从[发布页](https://www.kankanya.vip)获取最新地址；首次访问会有一道人机验证，打开后自动放行。
 
 多个插件均免费开源。安装 HGhub 后，将下方任一链接复制到导入框即可使用。
 

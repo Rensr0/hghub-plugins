@@ -17,7 +17,7 @@
 export const meta = {
   id: 'kankanya',
   name: '看看鸭',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: '看看鸭影视源（kankanya.pro）',
   homepage: 'https://www.kankanya.vip/',
@@ -131,6 +131,7 @@ export default function create(hg) {
   // ---------- 解析 ----------
   function unescapeHtml(s) {
     return String(s || '')
+      .replace(/&nbsp;/g, ' ')
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
@@ -227,13 +228,67 @@ export default function create(hg) {
     return unescapeHtml(String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '));
   }
 
-  // ---------- 列表页 URL（show 路由槽位：0=类型 1=地区 2=排序 3=题材 5=首字母 8=页码） ----------
-  function showPath(typeId, page, sort) {
+  // ---------- 列表页 URL（show 路由槽位：0=类型 1=地区 2=排序 3=题材 4=语言 5=首字母 8=页码 11=年份） ----------
+  function showPath(typeId, page, sort, f) {
     const slots = ['', '', '', '', '', '', '', '', '', '', '', ''];
     slots[0] = String(typeId || '');
-    slots[2] = sort ? String(sort) : '';
+    if (sort) slots[2] = String(sort);
+    if (f) {
+      if (f.area && f.area[0]) slots[1] = String(f.area[0]);
+      if (f.class && f.class[0]) slots[3] = String(f.class[0]);
+      if (f.lang && f.lang[0]) slots[4] = String(f.lang[0]);
+      if (f.letter && f.letter[0]) slots[5] = String(f.letter[0]);
+      if (f.year && f.year[0]) slots[11] = String(f.year[0]);
+    }
     slots[8] = String(page || 1);
     return '/show/' + slots.join('-') + '.html';
+  }
+
+  // 筛选块按槽位归组；各分类选项不同（如综艺题材=选秀/情感/访谈…），从页面动态解析
+  function parseFilterLinks(html, typeId) {
+    const slotKind = { 1: 'area', 3: 'class', 4: 'lang', 5: 'letter', 11: 'year' };
+    const kindLabel = { area: '地区', class: '剧情', lang: '语言', letter: '字母', year: '年份' };
+    const groups = { area: [], class: [], lang: [], letter: [], year: [] };
+    const sorts = [];
+    const seen = {};
+    const re = /<a[^>]+href="\/show\/([^"]+?)\.html"[^>]*>([^<]*)<\/a>/g;
+    let m;
+    while ((m = re.exec(String(html))) !== null) {
+      const text = unescapeHtml(m[2]);
+      if (!text || text === '全部') continue;
+      const parts = String(m[1]).split('-');
+      // 先摘掉类型槽 f0（它与 f1 地区相邻，合并会误吞），其余槽内合并相邻非空段（字母 0-9 含连字符）
+      if (parts[0] !== String(typeId)) continue;
+      const tokens = [];
+      for (let i = 1; i < parts.length; ) {
+        if (!parts[i]) {
+          i++;
+          continue;
+        }
+        const slot = i;
+        let val = parts[i++];
+        while (i < parts.length && parts[i]) val += '-' + parts[i++];
+        tokens.push({ slot: slot, val: decodeURIComponent(val) });
+      }
+      for (const t of tokens) {
+        if (t.slot === 8) continue;
+        if (t.slot === 2) {
+          if (!sorts.some((s) => s.id === t.val)) sorts.push({ id: t.val, label: text });
+          continue;
+        }
+        const kind = slotKind[t.slot];
+        if (!kind) continue;
+        const key = kind + ':' + t.val;
+        if (seen[key]) continue;
+        seen[key] = 1;
+        groups[kind].push({ id: t.val, label: text });
+      }
+    }
+    const out = [];
+    for (const kind of ['area', 'class', 'lang', 'letter', 'year']) {
+      if (groups[kind].length > 0) out.push({ id: kind, label: kindLabel[kind], options: groups[kind] });
+    }
+    return { filters: out, sorts: sorts };
   }
 
   function pageItems(html) {
@@ -272,8 +327,15 @@ export default function create(hg) {
     if (!/^[1-4]$/.test(cid)) throw fail('INVALID_ARGUMENT', '无效的分类');
     const page = Math.max(1, parseInt(String((params && params.cursor) || '1'), 10) || 1);
     const sort = params && params.sort ? String(params.sort) : '';
-    const html = await getHtml(showPath(cid, page, sort), ctx);
+    const html = await getHtml(showPath(cid, page, sort, params && params.filters), ctx);
     return makePage(pageItems(html), page, html);
+  }
+
+  async function getFilters(params, ctx) {
+    const cid = String((params && params.categoryId) || '2');
+    if (!/^[1-4]$/.test(cid)) throw fail('INVALID_ARGUMENT', '无效的分类');
+    const html = await getHtml(showPath(cid, 1, '', null), ctx);
+    return parseFilterLinks(html, cid);
   }
 
   async function search(params, ctx) {
@@ -290,10 +352,60 @@ export default function create(hg) {
     if (!/^\d+$/.test(id)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
     const html = await getHtml('/detail/' + id + '.html', ctx);
     const hm = html.match(/<h1[^>]*>([^<]*)<\/h1>/);
-    const om = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/) || html.match(/(https:\/\/img\.doubanic\.com\/[^"']+)/);
+    const om =
+      html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/) ||
+      html.match(/module-info-poster[\s\S]*?data-original="([^"]+)"/) ||
+      html.match(/(https:\/\/img\.doubanic\.com\/[^"']+)/);
+    // 简介：正文 module-info-introduction-content 的 <p>，回退 meta description（去掉「标题剧情:」前缀）
     let desc = '';
-    const dds = [...String(html).matchAll(/<dd[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => stripTags(m[1]));
-    for (const d of dds) if (d.length > desc.length) desc = d;
+    const im = html.match(/module-info-introduction-content">[\s\S]*?<p>([\s\S]*?)<\/p>/);
+    if (im) desc = stripTags(im[1]);
+    if (!desc) {
+      const dm = html.match(/<meta[^>]+name="description"[^>]+content="([^"]*)"/) || html.match(/<meta[^>]+content="([^"]*)"[^>]+name="description"/);
+      if (dm) desc = unescapeHtml(String(dm[1]).replace(/^[^:：]{0,40}剧情[:：]/, ''));
+    }
+    // 标题下标签行（年份/地区/类型）与信息条目分属两块，别混
+    const tags = [];
+    let year;
+    const tagBlock = html.match(/<div class="module-info-tag">([\s\S]*?)(?:<div class="module-mobile-play"|<div class="module-info-content")/);
+    if (tagBlock) {
+      const linkRe = /<a[^>]*href="[^"]*"[^>]*>([^<]*)<\/a>/g;
+      let a;
+      while ((a = linkRe.exec(tagBlock[1])) !== null) {
+        const text = unescapeHtml(a[1]);
+        if (!text) continue;
+        if (/^\d{4}$/.test(text)) {
+          year = Number(text);
+          continue;
+        }
+        if (tags.indexOf(text) < 0) tags.push(text);
+      }
+    }
+    // 信息条目（导演/编剧/主演/更新/连载）：module-info-item-title + -content 成对
+    const people = [];
+    let status;
+    let episodeCount;
+    let totalEpisodes;
+    const itemRe = /module-info-item-title">([^<]+)<\/span>[\s\S]*?module-info-item-content">([\s\S]*?)<\/div>/g;
+    let it;
+    while ((it = itemRe.exec(html)) !== null) {
+      const label = unescapeHtml(it[1]).replace(/[:：]/g, '');
+      const block = it[2];
+      if (label === '导演' || label === '编剧' || label === '主演') {
+        const names = [...block.matchAll(/<a[^>]*>([^<]*)<\/a>/g)].map((x) => unescapeHtml(x[1])).filter(Boolean);
+        for (const n of names) people.push({ name: n, role: label });
+      } else if (label === '连载') {
+        const text = stripTags(block);
+        const nums = text.match(/\d+/g);
+        if (/全/.test(text)) {
+          status = 'finished';
+          if (nums) totalEpisodes = Number(nums[nums.length - 1]);
+        } else if (/更新|连载/.test(text)) {
+          status = 'ongoing';
+          if (nums) episodeCount = Number(nums[nums.length - 1]);
+        }
+      }
+    }
     const bySrc = parsePlayGroups(html, id);
     const srcIds = Object.keys(bySrc).sort(function (a, b) {
       return Number(a) - Number(b);
@@ -306,13 +418,20 @@ export default function create(hg) {
       playlists.push({ id: src, label: '线路' + src, kind: 'main', episodes: eps });
     }
     if (playlists.length === 0) throw fail('NOT_FOUND', '未找到可播放线路');
-    return {
+    const detail = {
       id: id,
       title: unescapeHtml(hm ? hm[1] : ''),
-      cover: om ? om[1] : undefined,
-      description: desc || undefined,
       playlists: playlists,
     };
+    if (om) detail.cover = om[1];
+    if (desc) detail.description = desc;
+    if (year) detail.year = year;
+    if (tags.length > 0) detail.tags = tags;
+    if (people.length > 0) detail.people = people;
+    if (status) detail.status = status;
+    if (episodeCount) detail.episodeCount = episodeCount;
+    if (totalEpisodes) detail.totalEpisodes = totalEpisodes;
+    return detail;
   }
 
   async function resolvePlayback(params, ctx) {
@@ -451,7 +570,7 @@ export default function create(hg) {
 
   return {
     home: { getSections: getSections },
-    catalog: { getCategories: getCategories, list: listCategory },
+    catalog: { getCategories: getCategories, list: listCategory, getFilters: getFilters },
     search: { search: search },
     media: { getDetail: getDetail, resolvePlayback: resolvePlayback, matchUrl: matchUrl },
     endpoints: { list: listEndpoints },

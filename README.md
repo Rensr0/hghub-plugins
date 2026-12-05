@@ -14,7 +14,7 @@ HGhub 的第三方片源插件合集：七个单文件片源插件，覆盖首�
 | 短剧网123 | [djw123.com](https://www.djw123.com) | 免费短剧专站，全集与分集版并存，多线路切换 |
 | 短剧大全 | [djdq.org](https://djdq.org) | 万余部短剧聚合，分集线与合集线并存 |
 | 爱玉短剧 | [aiyushort.com](https://www.aiyushort.com) | 真人剧、漫剧、AI 剧分类齐全，签名地址起播快 |
-| 看看鸭 | [kankanya.pro](https://www.kankanya.pro)（[发布页](https://www.kankanya.vip)） | 电影、剧集、综艺、动漫聚合，多线路切换，镜像域名可由发布页刷新 |
+| 看看鸭 | [kankanya.pro](https://www.kankanya.pro)（[发布页](https://www.kankanya.vip)） | 电影、剧集、综艺、动漫聚合，详情带简介/演职员，分类可按题材等筛选，多线路切换 |
 
 ## 快速开始
 
