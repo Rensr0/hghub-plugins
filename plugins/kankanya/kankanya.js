@@ -17,7 +17,7 @@
 export const meta = {
   id: 'kankanya',
   name: '看看鸭',
-  version: '1.0.2',
+  version: '1.0.3',
   protocol: 1,
   description: '看看鸭影视源（kankanya.pro）',
   homepage: 'https://www.kankanya.vip/',
@@ -147,7 +147,7 @@ export default function create(hg) {
     const chunks = String(html).split('<a href="/detail/');
     for (let i = 1; i < chunks.length; i++) {
       const c = chunks[i];
-      const idm = c.match(/^(\d+)\.html"/);
+      const idm = c.match(/^([A-Za-z0-9]+)\.html"/);
       if (!idm) continue;
       const id = idm[1];
       if (seen[id]) continue;
@@ -207,8 +207,12 @@ export default function create(hg) {
     return vid;
   }
 
+  function escapeRe(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
   function parsePlayGroups(html, mediaId) {
-    const re = new RegExp('/play/' + mediaId + '-(\\d+)-(\\d+)\\.html', 'g');
+    const re = new RegExp('/play/' + escapeRe(mediaId) + '-(\\d+)-(\\d+)\\.html', 'g');
     const bySrc = {};
     let m;
     while ((m = re.exec(String(html))) !== null) {
@@ -218,6 +222,26 @@ export default function create(hg) {
       if (bySrc[src].indexOf(ep) < 0) bySrc[src].push(ep);
     }
     return bySrc;
+  }
+
+  // 站方 tab 名（自营c/FF有广…）按顺序映射到线路号 1..N
+  // 详情页在 data-dropdown-value；播放页 tab 是 <div>/<a class="module-tab-item"> 混排，名在 <span> 或裸文本
+  // 播放页有 mobile-box 与 swiper 两份同名 tab，按名字去重只取首次出现
+  function parsePlayLabels(html) {
+    const labels = {};
+    const seen = {};
+    const re = /<(?:div|a)\s[^>]*class="[^"]*module-tab-item\b[^"]*"[^>]*>([\s\S]*?)<\/(?:div|a)>/g;
+    let m;
+    while ((m = re.exec(String(html))) !== null) {
+      const dm = m[0].match(/data-dropdown-value="([^"]+)"/);
+      const sm = m[1].match(/<span>([^<]*)<\/span>/);
+      const raw = sm ? sm[1] : String(m[1]).replace(/<[^>]*>/g, ' ');
+      const name = unescapeHtml(dm ? dm[1] : raw).replace(/\s+/g, ' ').trim();
+      if (!name || /^\d+$/.test(name) || seen[name]) continue;
+      seen[name] = 1;
+      labels[String(Object.keys(seen).length)] = name;
+    }
+    return labels;
   }
 
   function epSort(a, b) {
@@ -349,7 +373,7 @@ export default function create(hg) {
 
   async function getDetail(params, ctx) {
     const id = String((params && params.id) || '');
-    if (!/^\d+$/.test(id)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
+    if (!/^[A-Za-z0-9]+$/.test(id)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
     const html = await getHtml('/detail/' + id + '.html', ctx);
     const hm = html.match(/<h1[^>]*>([^<]*)<\/h1>/);
     const om =
@@ -407,6 +431,7 @@ export default function create(hg) {
       }
     }
     const bySrc = parsePlayGroups(html, id);
+    const labels = parsePlayLabels(html);
     const srcIds = Object.keys(bySrc).sort(function (a, b) {
       return Number(a) - Number(b);
     });
@@ -415,7 +440,7 @@ export default function create(hg) {
       const eps = bySrc[src].slice().sort(epSort).map(function (ep, i) {
         return { id: src + '-' + ep, index: i + 1, episodeNumber: Number(ep), label: '第' + Number(ep) + '集' };
       });
-      playlists.push({ id: src, label: '线路' + src, kind: 'main', episodes: eps });
+      playlists.push({ id: src, label: labels[src] || '线路' + src, kind: 'main', episodes: eps });
     }
     if (playlists.length === 0) throw fail('NOT_FOUND', '未找到可播放线路');
     const detail = {
@@ -434,13 +459,9 @@ export default function create(hg) {
     return detail;
   }
 
-  async function resolvePlayback(params, ctx) {
-    const mediaId = String((params && params.mediaId) || '');
-    const episodeId = String((params && params.episodeId) || '');
-    if (!/^\d+$/.test(mediaId)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
-    const em = episodeId.match(/^(\d+)-(\d+)$/);
-    if (!em) throw fail('INVALID_ARGUMENT', '无效的分集参数');
-    const playPath = '/play/' + mediaId + '-' + em[1] + '-' + em[2] + '.html';
+  // ---------- 取流单线 ----------
+  async function resolveOne(mediaId, src, ep, ctx) {
+    const playPath = '/play/' + mediaId + '-' + src + '-' + ep + '.html';
     const html = await getHtml(playPath, ctx);
     const cfg = extractPlayer(html);
     const vid = decodeVid(cfg);
@@ -461,24 +482,158 @@ export default function create(hg) {
     if (!/^https?:\/\//.test(url)) throw fail('UPSTREAM_CHANGED', '解码结果不是有效地址');
     const type = String(data.type || '').toLowerCase();
     const isHls = type === 'hls' || type === 'm3u8' || /\.m3u8(\?|$)/i.test(url);
+    return { url: url, format: isHls ? 'hls' : 'progressive', html: html };
+  }
+
+  // 轻量可达性：取一小段即可；响应体超限说明服务器有应答，视为可用
+  async function probePlayable(url, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: url,
+        method: 'GET',
+        headers: { 'User-Agent': UA },
+        responseType: 'bytes',
+        maxBytes: 256 * 1024,
+        timeoutMs: 5000,
+        retry: 0,
+        signal: ctx && ctx.signal,
+      });
+      return res.ok;
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      return !!(e && e.code === 'UPSTREAM_ERROR');
+    }
+  }
+
+  function firstSuccess(list, run) {
+    return new Promise(function (resolve, reject) {
+      let left = list.length;
+      let settled = false;
+      let lastErr = null;
+      if (left === 0) {
+        reject(fail('CONTENT_LOCKED', '所有线路均不可用'));
+        return;
+      }
+      for (const item of list) {
+        Promise.resolve()
+          .then(function () {
+            return run(item);
+          })
+          .then(
+            function (value) {
+              if (!settled) {
+                settled = true;
+                resolve({ item: item, value: value });
+              }
+            },
+            function (err) {
+              if (err && err.code === 'CANCELLED') {
+                if (!settled) {
+                  settled = true;
+                  reject(err);
+                }
+                return;
+              }
+              lastErr = err;
+              left--;
+              if (left === 0 && !settled) {
+                settled = true;
+                reject(lastErr || fail('CONTENT_LOCKED', '所有线路均不可用'));
+              }
+            }
+          );
+      }
+    });
+  }
+
+  // ---------- 解析播放（多线路竞速：先试请求线路，失败后其余候选并发探测） ----------
+  async function resolvePlayback(params, ctx) {
+    const mediaId = String((params && params.mediaId) || '');
+    const episodeId = String((params && params.episodeId) || '');
+    const serverId = String((params && params.serverId) || '');
+    if (!/^[A-Za-z0-9]+$/.test(mediaId)) throw fail('INVALID_ARGUMENT', '无效的内容参数');
+    const em = episodeId.match(/^(\d+)-(\d+)$/);
+    if (!em) throw fail('INVALID_ARGUMENT', '无效的分集参数');
+    const epNum = em[2];
+    const preferSrc = /^\d+$/.test(serverId) ? serverId : em[1];
+
+    // 先解析请求线路；顺带从播放页拿同集其它线路（站方 tab 都列在页面上）
+    let prefer = null;
+    let siblingSrcs = [];
+    let labels = {};
+    try {
+      prefer = await resolveOne(mediaId, preferSrc, epNum, ctx);
+      labels = parsePlayLabels(prefer.html);
+      const groups = parsePlayGroups(prefer.html, mediaId);
+      siblingSrcs = Object.keys(groups)
+        .filter(function (s) {
+          return s !== preferSrc && groups[s].indexOf(epNum) >= 0;
+        })
+        .sort(function (a, b) {
+          return Number(a) - Number(b);
+        });
+    } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
+      prefer = null;
+      // 请求线路失败时不知道兄弟线路，按 1..6 兜底候选
+      siblingSrcs = ['1', '2', '3', '4', '5', '6'].filter(function (s) {
+        return s !== preferSrc;
+      });
+    }
+
+    const ordered = [preferSrc].concat(siblingSrcs);
+    const candidates = ordered.slice(0, 6);
+    const servers = candidates.map(function (s) {
+      return { id: s, label: labels[s] || '线路' + s };
+    });
+
+    const run = async function (src) {
+      const r = src === preferSrc && prefer ? prefer : await resolveOne(mediaId, src, epNum, ctx);
+      const alive = await probePlayable(r.url, ctx);
+      if (!alive) throw fail('UPSTREAM_ERROR', '该线路地址不可用');
+      return r;
+    };
+
+    // 先试请求的线路；失败后其余候选并发探测，谁先可用用谁
+    let winner = null;
+    if (prefer) {
+      try {
+        winner = { item: preferSrc, value: await run(preferSrc) };
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+      }
+    }
+    if (!winner) {
+      const rest = candidates.slice(1);
+      if (rest.length === 0) throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      try {
+        winner = await firstSuccess(rest, run);
+      } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
+        throw fail('CONTENT_LOCKED', '所有线路均不可用');
+      }
+    }
+
     return {
       streams: [
         {
-          url: url,
+          url: winner.value.url,
           kind: 'media',
-          format: isHls ? 'hls' : 'progressive',
+          format: winner.value.format,
+          serverId: winner.item,
           // 签名 CDN（byteimg/tiktokcdn 等）不挑 Referer；流不附加任何头
         },
       ],
+      servers: servers,
       expiresAt: Date.now() + 30 * 60 * 1000,
     };
   }
 
   function matchUrl(params) {
     const url = String((params && params.url) || '');
-    let m = url.match(/\/play\/(\d+)-(\d+)-(\d+)\.html/);
+    let m = url.match(/\/play\/([A-Za-z0-9]+)-(\d+)-(\d+)\.html/);
     if (m) return { mediaId: m[1], episodeId: m[2] + '-' + m[3] };
-    m = url.match(/\/detail\/(\d+)\.html/);
+    m = url.match(/\/detail\/([A-Za-z0-9]+)\.html/);
     if (m) return { mediaId: m[1] };
     return null;
   }
