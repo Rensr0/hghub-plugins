@@ -6,3 +6,7 @@ node_modules/
 site/.vitepress/dist/
 site/.vitepress/cache/
 site/.vitepress/temp/
+
+# 联测脚本与验证记录不进仓库
+VERIFY.md
+mock-*.mjs
