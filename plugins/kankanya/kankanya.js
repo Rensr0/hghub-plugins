@@ -17,7 +17,7 @@
 export const meta = {
   id: 'kankanya',
   name: '看看鸭',
-  version: '1.0.0',
+  version: '1.0.1',
   protocol: 1,
   description: '看看鸭影视源（kankanya.pro）',
   homepage: 'https://www.kankanya.vip/',
@@ -364,7 +364,7 @@ export default function create(hg) {
     return null;
   }
 
-  // ---------- 站点线路（发布页发现 + 静态备选） ----------
+  // ---------- 站点线路（发布页发现 + 静态备选；协议要求直接返回 Endpoint[]） ----------
   async function listEndpoints(_params, ctx) {
     const items = [];
     const seen = {};
@@ -397,7 +397,7 @@ export default function create(hg) {
     } catch (e) {
       if (e && e.code === 'CANCELLED') throw e;
     }
-    return { items: items };
+    return items;
   }
 
   // ---------- 人机验证（WebView 过门；会话 Cookie 归宿主管理） ----------
